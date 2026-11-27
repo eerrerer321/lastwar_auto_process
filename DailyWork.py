@@ -58,6 +58,7 @@ ENABLE_GATHER_SEQUENCE = False
 ENABLE_HUNT_ZOMBIE_SEQUENCE = False
 ENABLE_BASE_MONITORING = True
 ENABLE_DONATE_SEQUENCE = True
+ENABLE_MINISTER_REVIEW_SEQUENCE = True
 
 # 普通偵測圖片
 TAKEMYHEAL_IMAGE = _icon_path('普通偵測', 'takemyheal.png')
@@ -184,6 +185,41 @@ DONATE_AFTER_HOLD_DELAY = 0.5
 DONATE_ESC_COUNT = 4
 DONATE_ESC_INTERVAL = 0.5
 
+# 審核部長序列圖片（頭像 → #1194 → 有驚嘆號的部長 → 列表 → 逐列同意／拒絕）
+MINISTER_AVATAR_IMAGE = _icon_path('審核部長序列', '頭像.png')
+MINISTER_SERVER_IMAGE = _icon_path('審核部長序列', '伺服器1194.png')
+MINISTER_BADGE_IMAGE = _icon_path('審核部長序列', '部長驚嘆號.png')
+MINISTER_LIST_IMAGE = _icon_path('審核部長序列', '列表.png')
+MINISTER_APPROVE_IMAGE = _icon_path('審核部長序列', '打勾.png')
+MINISTER_REJECT_IMAGE = _icon_path('審核部長序列', '打叉.png')
+MINISTER_CONFIRM_IMAGE = _icon_path('審核部長序列', '確定.png')
+# 要拒絕的聯盟：這個資料夾裡每一張圖都是一個聯盟標籤（例如 BTFC.png 是「[BTFC]」），
+# 申請者名字前的標籤符合任一張就打叉，其餘一律打勾。新增要拒絕的聯盟只要放圖進去。
+MINISTER_BLOCKED_ALLIANCE_DIR = _icon_path('審核部長序列', '拒絕聯盟')
+
+# 審核部長序列配置：每 MINISTER_REVIEW_INTERVAL 秒執行一次，排隊方式同同盟捐獻。
+MINISTER_REVIEW_INTERVAL = 300.0
+# 每個步驟偵測的逾時；申請列表在這段時間內找不到打勾鈕就視為已審完
+MINISTER_STEP_TIMEOUT = 2.0
+# 每次打勾／打叉後等列表更新的時間
+MINISTER_DECISION_DELAY = 0.8
+# 確認畫面停穩（彈窗放大、列表滑動動畫已結束）的截圖間隔：同一個按鈕連續兩次
+# 截圖位置不變才點
+MINISTER_SETTLE_CHECK_DELAY = 0.2
+# 序列內任兩次點擊之間的最短間隔：給遊戲時間換頁，比較不會在畫面還沒反應時誤判
+MINISTER_CLICK_INTERVAL = 0.5
+# 結束時按 ESC 的間隔（申請列表 → 部長頁 → 部長總覽 → 個人頁 → 主畫面）
+MINISTER_ESC_INTERVAL = 1.0
+# 部長卡左上角的驚嘆號到卡片頭像的位移（實測驚嘆號中心約 (652,636)，點擊卡片 (721,713)）
+MINISTER_CARD_OFFSET = (70, 80)
+# 副總統（部長總覽左上角那張卡）的申請一律打叉，不看聯盟。驚嘆號落在這塊區域內
+# 就判定為副總統：涵蓋副總統卡的驚嘆號位置（約 (636,401)），但碰不到下方建設部長
+# (636,619) 與右側戰略部長（x≥800）的驚嘆號。螢幕絕對座標。
+MINISTER_VICE_PRESIDENT_REGION = {"top": 350, "left": 600, "width": 140, "height": 170}
+# 一輪最多處理幾個部長職位、每個職位最多審幾筆，避免畫面異常時無限循環
+MINISTER_MAX_POSITIONS = 6
+MINISTER_MAX_APPLICATIONS = 50
+
 # 需要「彩色」比對的圖片。
 # 灰階比對只有單通道，速度約為彩色的 4 倍，但會丟失顏色資訊；靠顏色區分同形狀
 # UI 的圖片（例如灰色金礦與其他顏色的礦點）轉灰階會誤判，必須留在這份清單裡。
@@ -255,6 +291,21 @@ IMAGE_ROIS = {
     # 實測位置 (893,763)-(1001,797)，±200px（捐獻 / 捐獻500 共用同一區域）
     DONATE_BUTTON_IMAGE: {"top": 563, "left": 693, "width": 508, "height": 434},
     DONATE_BUTTON_500_IMAGE: {"top": 563, "left": 693, "width": 508, "height": 434},
+    # 審核部長序列：以下位置都量自 2026-11-28 的錄製截圖（遊戲視窗最大化）。
+    # 實測位置 (36,46)-(68,84)，±200px。部長頁的副總統卡也是同一張頭像，
+    # 只搜左上角才不會在部長頁誤判。
+    MINISTER_AVATAR_IMAGE: {"top": 0, "left": 0, "width": 268, "height": 284},
+    # 實測位置 (1060,345)-(1125,372)，±200px
+    MINISTER_SERVER_IMAGE: {"top": 145, "left": 860, "width": 465, "height": 427},
+    # 六張部長卡所在的面板（驚嘆號可能出現在任一張卡的左上角）
+    MINISTER_BADGE_IMAGE: {"top": 350, "left": 600, "width": 570, "height": 550},
+    # 實測位置 (1074,868)-(1112,916)，±200px
+    MINISTER_LIST_IMAGE: {"top": 668, "left": 874, "width": 438, "height": 412},
+    # 只看官員申請列表的「第一列」打勾鈕（實測 (995,240)-(1031,278)）：每處理一位，
+    # 下一位會遞補到第一列，所以一直判斷這個高度直到列表清空即可。
+    MINISTER_APPROVE_IMAGE: {"top": 220, "left": 960, "width": 110, "height": 80},
+    # 實測位置 (940,705)-(1025,742)，±200px
+    MINISTER_CONFIRM_IMAGE: {"top": 505, "left": 740, "width": 485, "height": 437},
 }
 # ===========================================
 
@@ -755,6 +806,173 @@ def _run_donate_sequence(sct, alliance_t, tech_t, recommend_t, donate_ts):
     print(f"=== 同盟捐獻序列結束（下次約 {DONATE_INTERVAL / 3600:.0f} 小時後）===")
 
 
+_last_click_time = 0.0
+
+
+def _click_at(x, y):
+    """點擊螢幕絕對座標 (x, y)，加上與 _click_template 相同的 ±3px 隨機偏移。
+
+    距離上一次點擊不足 MINISTER_CLICK_INTERVAL 秒時，先等滿再點。
+    """
+    global _last_click_time
+    _check_stopped()
+    remaining = MINISTER_CLICK_INTERVAL - (time.time() - _last_click_time)
+    if remaining > 0:
+        _sleep(remaining)
+    pyautogui.click(x + random.randint(-3, 3), y + random.randint(-3, 3))
+    pyautogui.moveTo(10, 10)
+    _last_click_time = time.time()
+
+
+def _wait_for_stable(sct, t, timeout):
+    """在 timeout 秒內偵測 t，且要連續兩次截圖位置不變（畫面已停穩）才算找到。
+
+    遊戲彈窗會有放大／滑動動畫，動畫中點下去常常沒反應或按到別的東西（實測：
+    名片彈窗放大中點 #1194 沒生效；申請列表滑動中按到別列）。
+    回傳 (frame, 中心點相對 frame 的座標, 匹配度)，找不到回傳 None。
+    """
+    start = time.time()
+    previous = None
+    while time.time() - start < timeout:
+        frame = _grab_frame(sct)
+        max_val, max_loc, variant = _match(frame, t)
+        if max_val >= THRESHOLD:
+            center = (max_loc[0] + variant['w'] // 2, max_loc[1] + variant['h'] // 2)
+            if previous is not None and abs(center[0] - previous[0]) <= 2 and abs(center[1] - previous[1]) <= 2:
+                return frame, center, max_val
+            previous = center
+        else:
+            previous = None
+        _sleep(MINISTER_SETTLE_CHECK_DELAY)
+    return None
+
+
+def _click_stable(sct, t, timeout):
+    """等 t 停穩後點擊中心；回傳是否點擊成功。"""
+    found = _wait_for_stable(sct, t, timeout)
+    if found is None:
+        return False
+    _, (x, y), value = found
+    print(f"✅ {t['name']} 偵測到 (匹配度: {value:.2f})")
+    _click_at(MONITOR_REGION["left"] + x, MONITOR_REGION["top"] + y)
+    _sleep(SEQUENCE_AFTER_CLICK_DELAY)
+    return True
+
+
+def _load_blocked_alliances():
+    """載入「拒絕聯盟」資料夾內所有聯盟標籤圖。"""
+    paths = sorted(MINISTER_BLOCKED_ALLIANCE_DIR.glob('*.png')) if MINISTER_BLOCKED_ALLIANCE_DIR.is_dir() else []
+    return [t for t in (_load_template(path) for path in paths) if t is not None]
+
+
+def _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, reject_all=False):
+    """官員申請視窗：只處理第一列，拒絕聯盟打叉、其餘打勾；處理完下一位會遞補到
+    第一列，重複到第一列沒有打勾鈕（列表清空）為止。
+
+    reject_all=True（副總統）時不看聯盟，每一列都打叉。
+
+    以「打勾」定位每一列：打勾只出現在官員申請視窗，內政部長頁的自動上任列表
+    也有打叉（那是移除鍵），所以只點「同一列有打勾」的打叉，避免誤刪上任排隊。
+    """
+    approved = rejected = 0
+    left, top = MONITOR_REGION["left"], MONITOR_REGION["top"]
+    for _ in range(MINISTER_MAX_APPLICATIONS):
+        # 列表剛打開或剛刪掉一列時會滑動，停穩才判斷，避免看 A 的聯盟、按到 B 的鈕
+        found = _wait_for_stable(sct, approve_t, timeout=MINISTER_STEP_TIMEOUT)
+        if found is None:
+            break
+        frame, (ax, ay), _ = found
+        # 聯盟標籤在打勾鈕左側約 175～270px、略高於打勾鈕中心
+        tag_band = frame[max(0, ay - 45):ay + 10, max(0, ax - 330):max(0, ax - 40)]
+        blocked = ('應徵副總統（一律拒絕）', None) if reject_all else None
+        for t in ([] if reject_all else blocked_ts):
+            value, _, _ = _match(tag_band, t)
+            if value >= THRESHOLD:
+                blocked = (f"屬於拒絕聯盟 {Path(t['name']).stem}（匹配度: {value:.2f}）", value)
+                break
+        if blocked is None:
+            print(f"✅ 申請者不在拒絕名單，打勾（列位置 y={top + ay}）")
+            _click_at(left + ax, top + ay)
+            approved += 1
+        else:
+            reason, _ = blocked
+            reject_band = frame[max(0, ay - 30):ay + 30, ax + 20:ax + 140]
+            reject_value, reject_loc, reject_variant = _match(reject_band, reject_t)
+            if reject_value < THRESHOLD:
+                print(f"⚠️ 申請者{reason}，但同一列找不到打叉鈕，停止審核")
+                break
+            print(f"❌ 申請者{reason}，打叉（列位置 y={top + ay}）")
+            _click_at(left + ax + 20 + reject_loc[0] + reject_variant['w'] // 2,
+                      top + max(0, ay - 30) + reject_loc[1] + reject_variant['h'] // 2)
+            rejected += 1
+            # 拒絕會跳「是否取消…的申請？」確認框；勾過「今日不再提示」就不會出現
+            if not _click_stable(sct, confirm_t, timeout=MINISTER_STEP_TIMEOUT):
+                print("ℹ️ 沒有出現拒絕確認框（可能已勾選今日不再提示）")
+        _sleep(MINISTER_DECISION_DELAY)
+    print(f"--- 本職位審核完成：同意 {approved} 筆、拒絕 {rejected} 筆 ---")
+
+
+def _run_minister_review_sequence(sct, avatar_t, server_t, badge_t, list_t, approve_t, reject_t, confirm_t, blocked_ts):
+    """審核部長序列：頭像 → #1194 → 逐一處理左上角有驚嘆號的部長 → 每秒一下 ESC 回主畫面。
+
+    depth 記錄目前開了幾層畫面，中途失敗時按對應次數的 ESC 退回主畫面；
+    主畫面多按 ESC 會跳出退出遊戲視窗，所以不能固定按 4 下。
+    """
+    depth = 0
+
+    def _back(times):
+        for i in range(times):
+            pyautogui.press('esc')
+            if i < times - 1:
+                _sleep(MINISTER_ESC_INTERVAL)
+
+    def _abort(message):
+        print(f"⚠️ {message}，按 {depth} 次 ESC 結束審核部長序列")
+        _back(depth)
+
+    print("=== 進入審核部長序列 ===")
+    if not _click_stable(sct, avatar_t, timeout=MINISTER_STEP_TIMEOUT):
+        _abort(f"{MINISTER_STEP_TIMEOUT:.0f} 秒內未偵測到 {avatar_t['name']}")
+        return
+    depth = 1
+    if not _click_stable(sct, server_t, timeout=MINISTER_STEP_TIMEOUT):
+        _abort(f"{MINISTER_STEP_TIMEOUT:.0f} 秒內未偵測到 {server_t['name']}")
+        return
+    depth = 2
+
+    positions = 0
+    for _ in range(MINISTER_MAX_POSITIONS):
+        found = _wait_for_stable(sct, badge_t, timeout=MINISTER_STEP_TIMEOUT)
+        if found is None:
+            break
+        _, (bx, by), value = found
+        region = MINISTER_VICE_PRESIDENT_REGION
+        abs_x, abs_y = MONITOR_REGION["left"] + bx, MONITOR_REGION["top"] + by
+        vice_president = (region['left'] <= abs_x < region['left'] + region['width']
+                          and region['top'] <= abs_y < region['top'] + region['height'])
+        label = '副總統（申請一律打叉）' if vice_president else '部長職位'
+        print(f"✅ 偵測到有申請的{label}（匹配度: {value:.2f}）")
+        _click_at(MONITOR_REGION["left"] + bx + MINISTER_CARD_OFFSET[0],
+                  MONITOR_REGION["top"] + by + MINISTER_CARD_OFFSET[1])
+        depth = 3
+        _sleep(SEQUENCE_AFTER_CLICK_DELAY)
+        if not _click_stable(sct, list_t, timeout=MINISTER_STEP_TIMEOUT):
+            _abort(f"{MINISTER_STEP_TIMEOUT:.0f} 秒內未偵測到 {list_t['name']}")
+            return
+        depth = 4
+        _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, reject_all=vice_president)
+        positions += 1
+        # 退回部長總覽，再找下一個有驚嘆號的職位
+        _back(2)
+        depth = 2
+        _sleep(MINISTER_ESC_INTERVAL)
+    if positions == 0:
+        print("ℹ️ 目前沒有待審核的部長申請")
+
+    _back(depth)
+    print(f"=== 審核部長序列結束（處理 {positions} 個職位；下次約 {MINISTER_REVIEW_INTERVAL / 60:.0f} 分鐘後）===")
+
+
 def solve_screen_detection():
     if not (
         TARGET_IMAGES
@@ -764,6 +982,7 @@ def solve_screen_detection():
         or ENABLE_HUNT_ZOMBIE_SEQUENCE
         or ENABLE_BASE_MONITORING
         or ENABLE_DONATE_SEQUENCE
+        or ENABLE_MINISTER_REVIEW_SEQUENCE
     ):
         print("【錯誤】所有功能開關皆為 False，沒有可執行項目。")
         return
@@ -886,6 +1105,18 @@ def solve_screen_detection():
         donate_alliance, donate_tech, donate_recommend,
     )) and len(donate_button_ts) > 0
 
+    # 載入審核部長序列圖片；拒絕聯盟一張都沒有時停用，否則會把所有人都打勾
+    minister_ts = [None] * 7
+    minister_blocked_ts = []
+    if ENABLE_MINISTER_REVIEW_SEQUENCE:
+        minister_ts = [_load_template(path) for path in (
+            MINISTER_AVATAR_IMAGE, MINISTER_SERVER_IMAGE, MINISTER_BADGE_IMAGE, MINISTER_LIST_IMAGE,
+            MINISTER_APPROVE_IMAGE, MINISTER_REJECT_IMAGE, MINISTER_CONFIRM_IMAGE,
+        )]
+        minister_blocked_ts = _load_blocked_alliances()
+    minister_ready = (ENABLE_MINISTER_REVIEW_SEQUENCE and all(t is not None for t in minister_ts)
+                      and len(minister_blocked_ts) > 0)
+
     print(f"--- 獨立冷卻模式啟動 ---")
     print(f"每張圖片獨立冷卻: {INDIVIDUAL_COOLDOWN} 秒")
     print(f"模板縮放倍率: {', '.join(f'{scale * 100:.0f}%' for scale in TEMPLATE_SCALES)}")
@@ -932,8 +1163,17 @@ def solve_screen_detection():
         print(f"--- 同盟捐獻序列功能已啟用（每 {DONATE_INTERVAL / 3600:.0f} 小時執行一次）---")
     else:
         print("【警告】同盟捐獻序列必要圖片不齊全，已停用該功能")
+    if not ENABLE_MINISTER_REVIEW_SEQUENCE:
+        print("--- 審核部長序列功能已停用 ---")
+    elif minister_ready:
+        names = '、'.join(Path(t['name']).stem for t in minister_blocked_ts)
+        print(f"--- 審核部長序列功能已啟用（每 {MINISTER_REVIEW_INTERVAL / 60:.0f} 分鐘執行一次，拒絕聯盟：{names}）---")
+    elif not minister_blocked_ts:
+        print(f"【警告】{MINISTER_BLOCKED_ALLIANCE_DIR} 內沒有任何聯盟標籤圖，已停用審核部長序列（避免全部打勾）")
+    else:
+        print("【警告】審核部長序列必要圖片不齊全，已停用該功能")
 
-    if not templates and not any((rally_ready, heal_ready, gather_ready, hunt_ready, base_monitor_ready, donate_ready)):
+    if not templates and not any((rally_ready, heal_ready, gather_ready, hunt_ready, base_monitor_ready, donate_ready, minister_ready)):
         print("【錯誤】沒有任何已啟用且可載入的功能。")
         return
 
@@ -947,6 +1187,7 @@ def solve_screen_detection():
     # 序的序列搶走（continue 到下一輪），這裡維持到期狀態，下一輪會繼續嘗試，
     # 等於排隊補做，不會被跳過或延到下一個 2 小時整點。
     last_donate_run = time.time() - DONATE_INTERVAL
+    last_minister_run = time.time() - MINISTER_REVIEW_INTERVAL
 
     with mss.mss() as sct:
         while True:
@@ -1066,6 +1307,12 @@ def solve_screen_detection():
             if donate_ready and current_time - last_donate_run >= DONATE_INTERVAL:
                 _run_donate_sequence(sct, donate_alliance, donate_tech, donate_recommend, donate_button_ts)
                 last_donate_run = time.time()
+                continue
+
+            # 1.10 審核部長序列檢查：每 MINISTER_REVIEW_INTERVAL 秒到期一次，排隊方式同捐獻。
+            if minister_ready and current_time - last_minister_run >= MINISTER_REVIEW_INTERVAL:
+                _run_minister_review_sequence(sct, *minister_ts, minister_blocked_ts)
+                last_minister_run = time.time()
                 continue
 
             # 2. 檢查清單中的每一張圖

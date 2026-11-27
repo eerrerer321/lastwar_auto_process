@@ -73,6 +73,7 @@ python DailyWork.py --console
 - `ENABLE_HUNT_ZOMBIE_SEQUENCE`：啟用狩獵金幣小殭屍序列
 - `ENABLE_BASE_MONITORING`：啟用基地監測
 - `ENABLE_DONATE_SEQUENCE`：啟用同盟捐獻序列
+- `ENABLE_MINISTER_REVIEW_SEQUENCE`：啟用審核部長序列
 
 ### 一般圖片點擊
 
@@ -172,6 +173,25 @@ python DailyWork.py --console
 
 任何步驟在 `DONATE_STEP_TIMEOUT` 秒（預設 2 秒）內偵測不到需要的圖片，都會按 `ESC` 並結束捐獻序列；中途結束也會重新計時，下次同樣等滿間隔。到期時若其他序列正在執行，會在該序列結束後的第一個空檔補做，不會被跳過。
 
+### 審核部長序列
+
+每 `MINISTER_REVIEW_INTERVAL` 秒執行一次（預設 300 秒＝5 分鐘）；開始執行後的第一個空檔會先跑一次。圖片放在 `icon/審核部長序列/`。
+
+流程：
+
+1. 點擊左上角 `頭像.png`
+2. 點擊 `伺服器1194.png`
+3. 找部長卡左上角的 `部長驚嘆號.png`，點擊該部長卡
+4. 點擊 `列表.png` 開啟官員申請
+5. 只看列表第一列：申請者名字前的聯盟標籤符合 `拒絕聯盟/` 內任一張圖就點 `打叉.png` 並按 `確定.png`，其餘一律點 `打勾.png`；下一位會遞補到第一列，重複到列表清空。列表滑動動畫中不點，第一列的打勾鈕連續兩次截圖位置不變才判斷
+   - 例外：驚嘆號在左上角的副總統卡時，申請一律打叉，不看聯盟（範圍由 `MINISTER_VICE_PRESIDENT_REGION` 設定）
+6. 按 2 次 `ESC` 回部長總覽，還有其他驚嘆號就重複步驟 3～5
+7. 每 `MINISTER_ESC_INTERVAL` 秒按一次 `ESC` 回到主畫面（從申請列表算起共 4 下）
+
+要拒絕的聯盟放在 `icon/審核部長序列/拒絕聯盟/`，一張圖代表一個聯盟標籤（例如 `BTFC.png` 是「[BTFC]」），新增聯盟只要放圖進去。目前的 `Clwn.png` 是從對方名片「朋友動態」的細體字合成的（逐字加寬 1px、字距 1px、換成申請列表底色），驗證方法是用同樣流程合成的 `[Yan8]` 能以 0.84 認出真實申請列表；等真的遇到 `[Clwn]` 申請者時，最好改裁真實畫面取代。資料夾內沒有任何圖時，序列會自動停用，避免把所有人都打勾。
+
+每一次點擊都要等目標連續兩次截圖位置不變（彈窗放大、列表滑動動畫已結束）才點，且兩次點擊至少間隔 `MINISTER_CLICK_INTERVAL` 秒。任何步驟在 `MINISTER_STEP_TIMEOUT` 秒內偵測不到需要的圖片，會依目前開到第幾層按對應次數的 `ESC` 退回主畫面。打叉只會點「同一列有打勾」的那顆，避免誤點內政部長頁自動上任列表的移除鍵。
+
 ## 偵測優先順序
 
 每一輪主迴圈的順序如下：
@@ -182,15 +202,22 @@ python DailyWork.py --console
 4. 採集序列
 5. 狩獵金幣小殭屍序列
 6. 同盟捐獻序列
-7. 一般圖片點擊
+7. 審核部長序列
+8. 一般圖片點擊
 
-集結、治療、採集、狩獵、捐獻序列執行期間不會進行其他偵測；序列結束後進入下一輪主迴圈。
+集結、治療、採集、狩獵、捐獻、審核部長序列執行期間不會進行其他偵測；序列結束後進入下一輪主迴圈。
 
 ## 圖片模板
 
 所有模板圖片都放在 `icon/`，依用途分在子資料夾（例如 `icon/集結序列/`、`icon/共用/`）。如果遊戲 UI 有更新、解析度改變或辨識不穩，優先更新對應圖片。
 
 新增或替換模板時，請保持檔名與 `DailyWork.py` 內設定一致。
+
+要新增序列或重新裁模板時，可以用 `click_recorder.py` 錄一次手動操作：每次按下滑鼠左鍵的瞬間會擷取整個畫面並記下座標，`F8` 只截圖、`F9` 結束，輸出在 `recordings/`（不進版本控制）。
+
+```bat
+python click_recorder.py --delay 3
+```
 
 ## 常見調整點
 
@@ -207,3 +234,4 @@ python DailyWork.py --console
 - `HUNT_SCROLL_STEPS` / `HUNT_SCROLL_INTERVAL`：狩獵序列縮小滾輪段數與每段間隔
 - `DONATE_INTERVAL` / `DONATE_STEP_TIMEOUT` / `DONATE_HOLD_SECONDS`：捐獻間隔、每步驟逾時與按住捐獻的秒數
 - `DONATE_AFTER_HOLD_DELAY` / `DONATE_ESC_COUNT` / `DONATE_ESC_INTERVAL`：放開捐獻後的等待、結束時按 ESC 的次數與間隔
+- `MINISTER_REVIEW_INTERVAL` / `MINISTER_STEP_TIMEOUT` / `MINISTER_DECISION_DELAY` / `MINISTER_ESC_INTERVAL` / `MINISTER_CLICK_INTERVAL`：審核部長間隔、步驟逾時、打勾／打叉後等待、ESC 間隔與點擊最短間隔（預設 0.5 秒）

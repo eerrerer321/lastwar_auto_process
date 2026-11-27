@@ -21,6 +21,7 @@ FEATURES = (
     ('ENABLE_GATHER_SEQUENCE', '自動採集'),
     ('ENABLE_HUNT_ZOMBIE_SEQUENCE', '狩獵金幣小殭屍'),
     ('ENABLE_DONATE_SEQUENCE', '同盟捐獻'),
+    ('ENABLE_MINISTER_REVIEW_SEQUENCE', '審核部長'),
     ('ENABLE_BASE_MONITORING', '基地監測'),
     ('ENABLE_EXIT_GAME_DETECTION', '退出遊戲圖片偵測'),
 )
@@ -66,6 +67,13 @@ PARAMETERS = {
         ('DONATE_AFTER_HOLD_DELAY', '捐獻放開後等待（秒）', float, 0, None),
         ('DONATE_ESC_COUNT', '捐獻結束 ESC 次數', int, 1, None),
         ('DONATE_ESC_INTERVAL', 'ESC 間隔（秒）', float, 0, None),
+    ),
+    '部長': (
+        ('MINISTER_REVIEW_INTERVAL', '審核間隔（秒；300＝5 分鐘）', float, 0.01, None),
+        ('MINISTER_STEP_TIMEOUT', '審核步驟逾時（秒）', float, 0.01, None),
+        ('MINISTER_DECISION_DELAY', '打勾／打叉後等待（秒）', float, 0, None),
+        ('MINISTER_ESC_INTERVAL', 'ESC 間隔（秒）', float, 0, None),
+        ('MINISTER_CLICK_INTERVAL', '點擊最短間隔（秒）', float, 0, None),
     ),
     '基地': (
         ('BASE_CHECK_INTERVAL', '基地檢查間隔（秒）', float, 0.01, None),
