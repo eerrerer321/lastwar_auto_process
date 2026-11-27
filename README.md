@@ -175,7 +175,7 @@ python DailyWork.py --console
 
 ### 審核部長序列
 
-每 `MINISTER_REVIEW_INTERVAL` 秒執行一次（預設 300 秒＝5 分鐘）；開始執行後的第一個空檔會先跑一次。圖片放在 `icon/審核部長序列/`。
+觸發條件：主畫面左上角頭像的左上出現驚嘆號（有部長申請時才會出現），主迴圈每一輪都檢查；沒有驚嘆號就略過。跑完一次後 `MINISTER_REVIEW_COOLDOWN` 秒內不再進入（預設 180 秒＝3 分鐘）。驚嘆號會跳動，這張模板的縮放倍率放寬到 85%～115%（`TEMPLATE_SCALE_OVERRIDES`）。圖片放在 `icon/審核部長序列/`。
 
 流程：
 
@@ -197,12 +197,12 @@ python DailyWork.py --console
 每一輪主迴圈的順序如下：
 
 1. 基地監測
-2. 集結序列
-3. 治療序列
-4. 採集序列
-5. 狩獵金幣小殭屍序列
-6. 同盟捐獻序列
-7. 審核部長序列
+2. 審核部長序列（頭像有驚嘆號時最優先；其他序列正在跑時，等它結束後的下一輪就會補跑）
+3. 集結序列
+4. 治療序列
+5. 採集序列
+6. 狩獵金幣小殭屍序列
+7. 同盟捐獻序列
 8. 一般圖片點擊
 
 集結、治療、採集、狩獵、捐獻、審核部長序列執行期間不會進行其他偵測；序列結束後進入下一輪主迴圈。
@@ -234,4 +234,4 @@ python click_recorder.py --delay 3
 - `HUNT_SCROLL_STEPS` / `HUNT_SCROLL_INTERVAL`：狩獵序列縮小滾輪段數與每段間隔
 - `DONATE_INTERVAL` / `DONATE_STEP_TIMEOUT` / `DONATE_HOLD_SECONDS`：捐獻間隔、每步驟逾時與按住捐獻的秒數
 - `DONATE_AFTER_HOLD_DELAY` / `DONATE_ESC_COUNT` / `DONATE_ESC_INTERVAL`：放開捐獻後的等待、結束時按 ESC 的次數與間隔
-- `MINISTER_REVIEW_INTERVAL` / `MINISTER_STEP_TIMEOUT` / `MINISTER_DECISION_DELAY` / `MINISTER_ESC_INTERVAL` / `MINISTER_CLICK_INTERVAL`：審核部長間隔、步驟逾時、打勾／打叉後等待、ESC 間隔與點擊最短間隔（預設 0.5 秒）
+- `MINISTER_REVIEW_COOLDOWN` / `MINISTER_STEP_TIMEOUT` / `MINISTER_DECISION_DELAY` / `MINISTER_ESC_INTERVAL` / `MINISTER_CLICK_INTERVAL`：審核部長冷卻、步驟逾時、打勾／打叉後等待、ESC 間隔與點擊最短間隔（預設 0.5 秒）

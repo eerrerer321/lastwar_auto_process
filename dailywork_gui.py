@@ -69,7 +69,7 @@ PARAMETERS = {
         ('DONATE_ESC_INTERVAL', 'ESC 間隔（秒）', float, 0, None),
     ),
     '部長': (
-        ('MINISTER_REVIEW_INTERVAL', '審核間隔（秒；300＝5 分鐘）', float, 0.01, None),
+        ('MINISTER_REVIEW_COOLDOWN', '審核冷卻（秒；180＝3 分鐘）', float, 0, None),
         ('MINISTER_STEP_TIMEOUT', '審核步驟逾時（秒）', float, 0.01, None),
         ('MINISTER_DECISION_DELAY', '打勾／打叉後等待（秒）', float, 0, None),
         ('MINISTER_ESC_INTERVAL', 'ESC 間隔（秒）', float, 0, None),
