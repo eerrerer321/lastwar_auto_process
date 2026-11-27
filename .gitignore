@@ -40,3 +40,6 @@ htmlcov/
 Thumbs.db
 .idea/
 .vscode/
+
+# Click recordings from click_recorder.py (full-screen screenshots)
+recordings/
