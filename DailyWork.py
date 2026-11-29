@@ -327,13 +327,18 @@ IMAGE_ROIS = {
     MINISTER_LIST_IMAGE: {"top": 668, "left": 874, "width": 438, "height": 412},
     # 只看官員申請列表的「第一列」打勾鈕（實測 (995,240)-(1031,278)）：每處理一位，
     # 下一位會遞補到第一列，所以一直判斷這個高度直到列表清空即可。
-    MINISTER_APPROVE_IMAGE: {"top": 220, "left": 960, "width": 110, "height": 80},
+    # 左右預留視窗偏移：左邊約 65px；右邊到 1070 為止，再過去就是打叉鈕 (1069~)
+    MINISTER_APPROVE_IMAGE: {"top": 220, "left": 930, "width": 140, "height": 80},
     # 實測位置 (940,705)-(1025,742)，±200px
     MINISTER_CONFIRM_IMAGE: {"top": 505, "left": 740, "width": 485, "height": 437},
     # 頭像左上的驚嘆號，實測位置 (6~9,35~37)-(29,58)；只看頭像那一角
     MINISTER_AVATAR_BADGE_IMAGE: {"top": 0, "left": 0, "width": 120, "height": 130},
 }
 TEMPLATE_SCALE_OVERRIDES[MINISTER_AVATAR_BADGE_IMAGE] = (0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15)
+# 聯盟標籤（拒絕聯盟／放行聯盟資料夾內每一張）的縮放：名字太長時遊戲會把整行
+# 「[標籤] 名字」縮小塞進欄位（實測 [ZMbY] Faisal Al shammari 縮成約 0.9 倍，只有 0.76）。
+# 放寬到 0.7 後各聯盟自己那列 ≥0.92（含整行縮到 0.75 倍的合成列），誤認別的聯盟最高 0.72。
+MINISTER_TAG_SCALES = (0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05)
 # ===========================================
 
 
@@ -895,15 +900,19 @@ def _click_stable(sct, t, timeout):
 
 
 def _load_alliance_tags(folder):
-    """載入聯盟名單資料夾（拒絕聯盟／放行聯盟）內所有聯盟標籤圖。"""
+    """載入聯盟名單資料夾（拒絕聯盟／放行聯盟）內所有聯盟標籤圖，縮放用 MINISTER_TAG_SCALES。"""
     paths = sorted(folder.glob('*.png')) if folder.is_dir() else []
+    for path in paths:
+        TEMPLATE_SCALE_OVERRIDES[path] = MINISTER_TAG_SCALES
     return [t for t in (_load_template(path) for path in paths) if t is not None]
 
 
 def _classify_applicant(frame, ax, ay, blocked_ts, allowed_ts):
     """看打勾鈕 (ax, ay) 那一列的聯盟標籤，回傳 ('blocked'|'allowed'|'unknown', 聯盟, 匹配度)。"""
-    # 聯盟標籤在打勾鈕左側約 175～270px、略高於打勾鈕中心
-    tag_band = frame[max(0, ay - 45):ay + 10, max(0, ax - 330):max(0, ax - 40)]
+    # 只看標籤那一塊：標籤靠左對齊，左緣固定在打勾鈕左側約 266px，正常寬約 71px
+    # （名字太長整行縮小時更窄），上下在打勾鈕中心上方約 4～21px。
+    # 以打勾鈕為基準，視窗整個偏移時會一起移動；前後再多留約 15～25px 誤差。
+    tag_band = frame[max(0, ay - 45):ay + 10, max(0, ax - 295):max(0, ax - 170)]
     for kind, templates in (('blocked', blocked_ts), ('allowed', allowed_ts)):
         for t in templates:
             value, _, _ = _match(tag_band, t)
