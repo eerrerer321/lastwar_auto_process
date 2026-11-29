@@ -88,6 +88,7 @@ PARAMETERS = {
 }
 
 CLICK_MODES = (('center', '圖片中心'), ('fixed', '固定座標'))
+MINISTER_MODES = (('blacklist', '黑名單'), ('whitelist', '白名單'), ('both', '黑白名單'))
 
 # 「儲存為預設」寫入的設定檔放在程式旁邊；打包成 exe 時放 exe 旁，而不是每次都會清掉的解壓暫存目錄。
 if getattr(sys, 'frozen', False):
@@ -473,7 +474,7 @@ class DailyWorkWindow:
         right.grid(row=1, column=1, sticky='nsew')
         right.columnconfigure(0, weight=1)
         right.rowconfigure(1, weight=1)
-        self.build_parameters(right, _section(saved, 'values'), saved.get('click_mode'))
+        self.build_parameters(right, _section(saved, 'values'), saved.get('click_mode'), saved.get('minister_mode'))
         self.build_log(right)
         footer = ttk.Frame(body, style='App.TFrame')
         footer.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(8, 0))
@@ -526,7 +527,7 @@ class DailyWorkWindow:
             self.inputs.append(widget)
         self.update_feature_count()
 
-    def build_parameters(self, parent, saved, saved_click_mode):
+    def build_parameters(self, parent, saved, saved_click_mode, saved_minister_mode):
         card = ttk.Frame(parent, style='Card.TFrame', padding=(16, 12, 16, 2))
         card.grid(row=0, column=0, sticky='ew')
         card.columnconfigure(0, weight=1)
@@ -553,7 +554,13 @@ class DailyWorkWindow:
                 if not (isinstance(scales, list) and scales and all(_is_number(v) for v in scales)):
                     scales = self.engine.TEMPLATE_SCALES
                 cells.append(self.add_entry(page, 'TEMPLATE_SCALES', '模板倍率（逗號分隔）', ', '.join(map(str, scales))))
-                cells.append(self.add_click_mode(page, saved_click_mode))
+                cell, self.click_mode = self.add_segment(page, '一般圖片點擊位置', CLICK_MODES,
+                                                         saved_click_mode, self.engine.CLICK_MODE)
+                cells.append(cell)
+            if title == '部長':
+                cell, self.minister_mode = self.add_segment(page, '審核模式', MINISTER_MODES,
+                                                            saved_minister_mode, self.engine.MINISTER_REVIEW_MODE)
+                cells.append(cell)
             for index, cell in enumerate(cells):
                 cell.grid(row=index // 2, column=index % 2, sticky='ew', pady=(0, 8),
                           padx=(0, 8) if index % 2 == 0 else (8, 0))
@@ -582,17 +589,18 @@ class DailyWorkWindow:
         self.inputs.append(widget)
         return cell
 
-    def add_click_mode(self, page, saved_mode):
-        cell = self.field_cell(page, '一般圖片點擊位置')
-        mode = saved_mode if saved_mode in dict(CLICK_MODES) else self.engine.CLICK_MODE
-        self.click_mode = tk.StringVar(self.root, value=dict(CLICK_MODES).get(mode, '固定座標'))
+    def add_segment(self, page, label, options, saved, default):
+        """多選一的分段按鈕；options 是 (設定值, 顯示文字)。回傳 (欄位, 存顯示文字的變數)。"""
+        cell = self.field_cell(page, label)
+        texts = dict(options)
+        variable = tk.StringVar(self.root, value=texts.get(saved, texts.get(default, options[-1][1])))
         box = ttk.Frame(cell, style='SegBox.TFrame', padding=3)
         box.pack(fill='x')
-        for _mode, text in CLICK_MODES:
-            widget = ttk.Radiobutton(box, text=text, value=text, variable=self.click_mode, style='Seg.TRadiobutton')
+        for _value, text in options:
+            widget = ttk.Radiobutton(box, text=text, value=text, variable=variable, style='Seg.TRadiobutton')
             widget.pack(side='left', fill='x', expand=True)
             self.inputs.append(widget)
-        return cell
+        return cell, variable
 
     def build_log(self, parent):
         card = ttk.Frame(parent, style='Console.TFrame', padding=5)
@@ -634,6 +642,9 @@ class DailyWorkWindow:
     def selected_click_mode(self):
         return 'center' if self.click_mode.get() == '圖片中心' else 'fixed'
 
+    def selected_minister_mode(self):
+        return {text: value for value, text in MINISTER_MODES}[self.minister_mode.get()]
+
     # ------------------------------------------------------------ 動作 --
     def save(self):
         try:
@@ -647,6 +658,7 @@ class DailyWorkWindow:
             'features': {name: variable.get() for name, variable in self.features.items()},
             'values': settings,
             'click_mode': self.selected_click_mode(),
+            'minister_mode': self.selected_minister_mode(),
         }
         try:
             write_saved_settings(SETTINGS_PATH, data)
@@ -673,6 +685,7 @@ class DailyWorkWindow:
             else:
                 setattr(self.engine, name, value)
         self.engine.CLICK_MODE = self.selected_click_mode()
+        self.engine.MINISTER_REVIEW_MODE = self.selected_minister_mode()
         self.engine.TARGET_IMAGES = [
             getattr(self.engine, image) for flag, image in (
                 ('ENABLE_TAKEMYHEAL_DETECTION', 'TAKEMYHEAL_IMAGE'),

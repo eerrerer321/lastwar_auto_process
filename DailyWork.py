@@ -196,9 +196,17 @@ MINISTER_LIST_IMAGE = _icon_path('審核部長序列', '列表.png')
 MINISTER_APPROVE_IMAGE = _icon_path('審核部長序列', '打勾.png')
 MINISTER_REJECT_IMAGE = _icon_path('審核部長序列', '打叉.png')
 MINISTER_CONFIRM_IMAGE = _icon_path('審核部長序列', '確定.png')
-# 要拒絕的聯盟：這個資料夾裡每一張圖都是一個聯盟標籤（例如 BTFC.png 是「[BTFC]」），
-# 申請者名字前的標籤符合任一張就打叉，其餘一律打勾。新增要拒絕的聯盟只要放圖進去。
-MINISTER_BLOCKED_ALLIANCE_DIR = _icon_path('審核部長序列', '拒絕聯盟')
+# 聯盟名單：資料夾裡每一張圖都是一個聯盟標籤（例如 BTFC.png 是「[BTFC]」），
+# 申請者名字前的標籤符合任一張就算該聯盟。新增聯盟只要放圖進去；圖必須從電腦版
+# 申請列表裁（列表是粗體，名片、手機版字形不同，匹配度不夠）。
+MINISTER_BLOCKED_ALLIANCE_DIR = _icon_path('審核部長序列', '拒絕聯盟')   # 黑名單
+MINISTER_ALLOWED_ALLIANCE_DIR = _icon_path('審核部長序列', '放行聯盟')   # 白名單
+# 審核模式（介面「部長」分頁可選）：
+#   'blacklist' 黑名單：拒絕聯盟打叉，其餘一律打勾
+#   'whitelist' 白名單：放行聯盟打勾，其餘一律打叉
+#   'both'      黑白名單：拒絕聯盟打叉、放行聯盟打勾，其餘留在列表不處理
+MINISTER_REVIEW_MODE = 'blacklist'
+MINISTER_REVIEW_MODES = ('blacklist', 'whitelist', 'both')
 # 觸發條件：主畫面左上角頭像的左上出現驚嘆號（只有部長申請會出現），主迴圈每一輪都檢查
 MINISTER_AVATAR_BADGE_IMAGE = _icon_path('審核部長序列', '頭像驚嘆號.png')
 
@@ -222,6 +230,16 @@ MINISTER_CARD_OFFSET = (70, 80)
 # 就判定為副總統：涵蓋副總統卡的驚嘆號位置（約 (636,401)），但碰不到下方建設部長
 # (636,619) 與右側戰略部長（x≥800）的驚嘆號。螢幕絕對座標。
 MINISTER_VICE_PRESIDENT_REGION = {"top": 350, "left": 600, "width": 140, "height": 170}
+# 判斷申請者聯盟時每隔 MINISTER_TAG_CONFIRM_INTERVAL 秒看一次，連續
+# MINISTER_TAG_CONFIRM_COUNT 次結果相同才採用，避免公告等突發畫面遮住標籤造成誤判；
+# 看了 MINISTER_TAG_CONFIRM_MAX_SAMPLES 次仍不一致就停止審核該職位
+MINISTER_TAG_CONFIRM_COUNT = 3
+MINISTER_TAG_CONFIRM_INTERVAL = 0.5
+MINISTER_TAG_CONFIRM_MAX_SAMPLES = 12
+# 申請列表相鄰兩列打勾鈕的垂直距離，與一次完整看得到的列數。黑白名單模式中
+# 不處理的申請者會留在列表上方，之後改判斷下面那一列；整頁都不處理時就停止。
+MINISTER_ROW_PITCH = 103
+MINISTER_VISIBLE_ROWS = 6
 # 一輪最多處理幾個部長職位、每個職位最多審幾筆，避免畫面異常時無限循環
 MINISTER_MAX_POSITIONS = 6
 MINISTER_MAX_APPLICATIONS = 50
@@ -833,18 +851,26 @@ def _click_at(x, y):
     _last_click_time = time.time()
 
 
-def _wait_for_stable(sct, t, timeout):
+def _wait_for_stable(sct, t, timeout, exclude=()):
     """在 timeout 秒內偵測 t，且要連續兩次截圖位置不變（畫面已停穩）才算找到。
 
     遊戲彈窗會有放大／滑動動畫，動畫中點下去常常沒反應或按到別的東西（實測：
     名片彈窗放大中點 #1194 沒生效；申請列表滑動中按到別列）。
+    exclude：已處理過的中心點（相對 frame），比對前塗掉，避免重複找到同一個目標。
     回傳 (frame, 中心點相對 frame 的座標, 匹配度)，找不到回傳 None。
     """
     start = time.time()
     previous = None
     while time.time() - start < timeout:
         frame = _grab_frame(sct)
-        max_val, max_loc, variant = _match(frame, t)
+        search = frame
+        if exclude:
+            search = frame.copy()
+            w = max(v['w'] for v in t['variants'])
+            h = max(v['h'] for v in t['variants'])
+            for x, y in exclude:
+                cv2.rectangle(search, (x - w, y - h), (x + w, y + h), (0, 0, 0), -1)
+        max_val, max_loc, variant = _match(search, t)
         if max_val >= THRESHOLD:
             center = (max_loc[0] + variant['w'] // 2, max_loc[1] + variant['h'] // 2)
             if previous is not None and abs(center[0] - previous[0]) <= 2 and abs(center[1] - previous[1]) <= 2:
@@ -868,43 +894,103 @@ def _click_stable(sct, t, timeout):
     return True
 
 
-def _load_blocked_alliances():
-    """載入「拒絕聯盟」資料夾內所有聯盟標籤圖。"""
-    paths = sorted(MINISTER_BLOCKED_ALLIANCE_DIR.glob('*.png')) if MINISTER_BLOCKED_ALLIANCE_DIR.is_dir() else []
+def _load_alliance_tags(folder):
+    """載入聯盟名單資料夾（拒絕聯盟／放行聯盟）內所有聯盟標籤圖。"""
+    paths = sorted(folder.glob('*.png')) if folder.is_dir() else []
     return [t for t in (_load_template(path) for path in paths) if t is not None]
 
 
-def _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, reject_all=False):
-    """官員申請視窗：只處理第一列，拒絕聯盟打叉、其餘打勾；處理完下一位會遞補到
-    第一列，重複到第一列沒有打勾鈕（列表清空）為止。
+def _classify_applicant(frame, ax, ay, blocked_ts, allowed_ts):
+    """看打勾鈕 (ax, ay) 那一列的聯盟標籤，回傳 ('blocked'|'allowed'|'unknown', 聯盟, 匹配度)。"""
+    # 聯盟標籤在打勾鈕左側約 175～270px、略高於打勾鈕中心
+    tag_band = frame[max(0, ay - 45):ay + 10, max(0, ax - 330):max(0, ax - 40)]
+    for kind, templates in (('blocked', blocked_ts), ('allowed', allowed_ts)):
+        for t in templates:
+            value, _, _ = _match(tag_band, t)
+            if value >= THRESHOLD:
+                return kind, Path(t['name']).stem, value
+    return 'unknown', None, None
 
+
+def _read_applicant(sct, row_t, blocked_ts, allowed_ts):
+    """確認一列申請者：每 MINISTER_TAG_CONFIRM_INTERVAL 秒看一次，連續
+    MINISTER_TAG_CONFIRM_COUNT 次打勾鈕位置與聯盟判斷都相同才採用（防公告遮擋）。
+
+    回傳 (frame, (ax, ay), (類別, 聯盟, 匹配度))；這一列沒有申請者回傳 None；
+    一直無法連續一致回傳 'unstable'。
+    """
+    # 列表剛打開或剛刪掉一列時會滑動，停穩才判斷，避免看 A 的聯盟、按到 B 的鈕
+    if _wait_for_stable(sct, row_t, timeout=MINISTER_STEP_TIMEOUT) is None:
+        return None
+    streak = []
+    for i in range(MINISTER_TAG_CONFIRM_MAX_SAMPLES):
+        if i:
+            _sleep(MINISTER_TAG_CONFIRM_INTERVAL)
+        frame = _grab_frame(sct)
+        value, loc, variant = _match(frame, row_t)
+        if value < THRESHOLD:
+            streak = []
+            continue
+        center = (loc[0] + variant['w'] // 2, loc[1] + variant['h'] // 2)
+        result = _classify_applicant(frame, *center, blocked_ts, allowed_ts)
+        if streak:
+            _, last_center, last_result = streak[-1]
+            if (result[:2] != last_result[:2] or abs(center[0] - last_center[0]) > 2
+                    or abs(center[1] - last_center[1]) > 2):
+                streak = []
+        streak.append((frame, center, result))
+        if len(streak) >= MINISTER_TAG_CONFIRM_COUNT:
+            return streak[-1]
+    return 'unstable'
+
+
+def _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, allowed_ts, reject_all=False):
+    """官員申請視窗：依 MINISTER_REVIEW_MODE 逐一打勾／打叉。處理完的人會從列表
+    消失、下一位遞補上來，所以一直判斷同一列，直到那一列沒有打勾鈕（列表清空）。
+
+    黑白名單模式中不在名單內的人不處理、留在原位，改判斷它下面那一列。
     reject_all=True（副總統）時不看聯盟，每一列都打叉。
 
     以「打勾」定位每一列：打勾只出現在官員申請視窗，內政部長頁的自動上任列表
     也有打叉（那是移除鍵），所以只點「同一列有打勾」的打叉，避免誤刪上任排隊。
     """
-    approved = rejected = 0
+    approved = rejected = skipped = 0
     left, top = MONITOR_REGION["left"], MONITOR_REGION["top"]
     for _ in range(MINISTER_MAX_APPLICATIONS):
-        # 列表剛打開或剛刪掉一列時會滑動，停穩才判斷，避免看 A 的聯盟、按到 B 的鈕
-        found = _wait_for_stable(sct, approve_t, timeout=MINISTER_STEP_TIMEOUT)
-        if found is None:
+        if skipped >= MINISTER_VISIBLE_ROWS:
+            print(f"ℹ️ 畫面上 {skipped} 位申請者都不在黑白名單內，其餘留待手動處理")
             break
-        frame, (ax, ay), _ = found
-        # 聯盟標籤在打勾鈕左側約 175～270px、略高於打勾鈕中心
-        tag_band = frame[max(0, ay - 45):ay + 10, max(0, ax - 330):max(0, ax - 40)]
-        blocked = ('應徵副總統（一律拒絕）', None) if reject_all else None
-        for t in ([] if reject_all else blocked_ts):
-            value, _, _ = _match(tag_band, t)
-            if value >= THRESHOLD:
-                blocked = (f"屬於拒絕聯盟 {Path(t['name']).stem}（匹配度: {value:.2f}）", value)
-                break
-        if blocked is None:
-            print(f"✅ 申請者不在拒絕名單，打勾（列位置 y={top + ay}）")
+        roi = approve_t['roi']
+        row_t = approve_t if not skipped or roi is None else dict(
+            approve_t, roi=dict(roi, top=roi['top'] + skipped * MINISTER_ROW_PITCH))
+        row = _read_applicant(sct, row_t, blocked_ts, allowed_ts)
+        if row is None:
+            break
+        if row == 'unstable':
+            print(f"⚠️ 第 {skipped + 1} 列申請者連續判斷結果不一致（可能被公告遮擋），停止審核這個職位")
+            break
+        frame, (ax, ay), (kind, alliance, value) = row
+        if reject_all:
+            decision, reason = 'reject', '應徵副總統（一律拒絕）'
+        elif kind == 'blocked':
+            decision, reason = 'reject', f"屬於拒絕聯盟 {alliance}（匹配度: {value:.2f}）"
+        elif kind == 'allowed':
+            decision, reason = 'approve', f"屬於放行聯盟 {alliance}（匹配度: {value:.2f}）"
+        elif MINISTER_REVIEW_MODE == 'blacklist':
+            decision, reason = 'approve', '不在拒絕名單'
+        elif MINISTER_REVIEW_MODE == 'whitelist':
+            decision, reason = 'reject', '不在放行名單'
+        else:
+            decision, reason = 'skip', '不在黑白名單內'
+        if decision == 'skip':
+            print(f"⏭️ 申請者{reason}，不處理（列位置 y={top + ay}）")
+            skipped += 1
+            continue
+        if decision == 'approve':
+            print(f"✅ 申請者{reason}，打勾（列位置 y={top + ay}）")
             _click_at(left + ax, top + ay)
             approved += 1
         else:
-            reason, _ = blocked
             reject_band = frame[max(0, ay - 30):ay + 30, ax + 20:ax + 140]
             reject_value, reject_loc, reject_variant = _match(reject_band, reject_t)
             if reject_value < THRESHOLD:
@@ -918,10 +1004,12 @@ def _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, reject
             if not _click_stable(sct, confirm_t, timeout=MINISTER_STEP_TIMEOUT):
                 print("ℹ️ 沒有出現拒絕確認框（可能已勾選今日不再提示）")
         _sleep(MINISTER_DECISION_DELAY)
-    print(f"--- 本職位審核完成：同意 {approved} 筆、拒絕 {rejected} 筆 ---")
+    kept = f"、未處理 {skipped} 筆" if skipped else ''
+    print(f"--- 本職位審核完成：同意 {approved} 筆、拒絕 {rejected} 筆{kept} ---")
 
 
-def _run_minister_review_sequence(sct, avatar_t, server_t, badge_t, list_t, approve_t, reject_t, confirm_t, blocked_ts):
+def _run_minister_review_sequence(sct, avatar_t, server_t, badge_t, list_t, approve_t, reject_t, confirm_t,
+                                  blocked_ts, allowed_ts):
     """審核部長序列：頭像 → #1194 → 逐一處理左上角有驚嘆號的部長 → 每秒一下 ESC 回主畫面。
 
     depth 記錄目前開了幾層畫面，中途失敗時按對應次數的 ESC 退回主畫面；
@@ -950,11 +1038,15 @@ def _run_minister_review_sequence(sct, avatar_t, server_t, badge_t, list_t, appr
     depth = 2
 
     positions = 0
+    # 已處理過的職位：黑白名單模式留下未處理的人、或中途停止審核時驚嘆號不會消失，
+    # 要排除掉，否則會一直重進同一個職位
+    handled = []
     for _ in range(MINISTER_MAX_POSITIONS):
-        found = _wait_for_stable(sct, badge_t, timeout=MINISTER_STEP_TIMEOUT)
+        found = _wait_for_stable(sct, badge_t, timeout=MINISTER_STEP_TIMEOUT, exclude=handled)
         if found is None:
             break
         _, (bx, by), value = found
+        handled.append((bx, by))
         region = MINISTER_VICE_PRESIDENT_REGION
         abs_x, abs_y = MONITOR_REGION["left"] + bx, MONITOR_REGION["top"] + by
         vice_president = (region['left'] <= abs_x < region['left'] + region['width']
@@ -969,7 +1061,8 @@ def _run_minister_review_sequence(sct, avatar_t, server_t, badge_t, list_t, appr
             _abort(f"{MINISTER_STEP_TIMEOUT:.0f} 秒內未偵測到 {list_t['name']}")
             return
         depth = 4
-        _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, reject_all=vice_president)
+        _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, allowed_ts,
+                             reject_all=vice_president)
         positions += 1
         # 退回部長總覽，再找下一個有驚嘆號的職位
         _back(2)
@@ -1114,20 +1207,30 @@ def solve_screen_detection():
         donate_alliance, donate_tech, donate_recommend,
     )) and len(donate_button_ts) > 0
 
-    # 載入審核部長序列圖片；拒絕聯盟一張都沒有時停用，否則會把所有人都打勾
+    # 載入審核部長序列圖片；模式需要的名單一張都沒有時停用
+    # （黑名單空了會全部打勾、白名單空了會全部打叉）
     minister_ts = [None] * 7
     minister_blocked_ts = []
+    minister_allowed_ts = []
     minister_badge_t = None
+    minister_problem = None
     if ENABLE_MINISTER_REVIEW_SEQUENCE:
         minister_badge_t = _load_template(MINISTER_AVATAR_BADGE_IMAGE)
         minister_ts = [_load_template(path) for path in (
             MINISTER_AVATAR_IMAGE, MINISTER_SERVER_IMAGE, MINISTER_BADGE_IMAGE, MINISTER_LIST_IMAGE,
             MINISTER_APPROVE_IMAGE, MINISTER_REJECT_IMAGE, MINISTER_CONFIRM_IMAGE,
         )]
-        minister_blocked_ts = _load_blocked_alliances()
-    minister_ready = (ENABLE_MINISTER_REVIEW_SEQUENCE and minister_badge_t is not None
-                      and all(t is not None for t in minister_ts)
-                      and len(minister_blocked_ts) > 0)
+        minister_blocked_ts = _load_alliance_tags(MINISTER_BLOCKED_ALLIANCE_DIR)
+        minister_allowed_ts = _load_alliance_tags(MINISTER_ALLOWED_ALLIANCE_DIR)
+        if MINISTER_REVIEW_MODE not in MINISTER_REVIEW_MODES:
+            minister_problem = f"未知的審核模式 {MINISTER_REVIEW_MODE!r}"
+        elif minister_badge_t is None or any(t is None for t in minister_ts):
+            minister_problem = "必要圖片不齊全"
+        elif MINISTER_REVIEW_MODE != 'whitelist' and not minister_blocked_ts:
+            minister_problem = f"{MINISTER_BLOCKED_ALLIANCE_DIR} 內沒有任何聯盟標籤圖"
+        elif MINISTER_REVIEW_MODE != 'blacklist' and not minister_allowed_ts:
+            minister_problem = f"{MINISTER_ALLOWED_ALLIANCE_DIR} 內沒有任何聯盟標籤圖"
+    minister_ready = ENABLE_MINISTER_REVIEW_SEQUENCE and minister_problem is None
 
     print(f"--- 獨立冷卻模式啟動 ---")
     print(f"每張圖片獨立冷卻: {INDIVIDUAL_COOLDOWN} 秒")
@@ -1178,12 +1281,16 @@ def solve_screen_detection():
     if not ENABLE_MINISTER_REVIEW_SEQUENCE:
         print("--- 審核部長序列功能已停用 ---")
     elif minister_ready:
-        names = '、'.join(Path(t['name']).stem for t in minister_blocked_ts)
-        print(f"--- 審核部長序列功能已啟用（頭像出現驚嘆號時執行，冷卻 {MINISTER_REVIEW_COOLDOWN / 60:.0f} 分鐘，拒絕聯盟：{names}）---")
-    elif not minister_blocked_ts:
-        print(f"【警告】{MINISTER_BLOCKED_ALLIANCE_DIR} 內沒有任何聯盟標籤圖，已停用審核部長序列（避免全部打勾）")
+        mode_name = {'blacklist': '黑名單', 'whitelist': '白名單', 'both': '黑白名單'}[MINISTER_REVIEW_MODE]
+        lists = []
+        if MINISTER_REVIEW_MODE != 'whitelist':
+            lists.append('拒絕聯盟：' + '、'.join(Path(t['name']).stem for t in minister_blocked_ts))
+        if MINISTER_REVIEW_MODE != 'blacklist':
+            lists.append('放行聯盟：' + '、'.join(Path(t['name']).stem for t in minister_allowed_ts))
+        print(f"--- 審核部長序列功能已啟用（{mode_name}模式，頭像出現驚嘆號時執行，"
+              f"冷卻 {MINISTER_REVIEW_COOLDOWN / 60:.0f} 分鐘；{'；'.join(lists)}）---")
     else:
-        print("【警告】審核部長序列必要圖片不齊全，已停用該功能")
+        print(f"【警告】審核部長序列{minister_problem}，已停用該功能")
 
     if not templates and not any((rally_ready, heal_ready, gather_ready, hunt_ready, base_monitor_ready, donate_ready, minister_ready)):
         print("【錯誤】沒有任何已啟用且可載入的功能。")
@@ -1236,7 +1343,7 @@ def solve_screen_detection():
             if (minister_ready and current_time - last_minister_run >= MINISTER_REVIEW_COOLDOWN
                     and _match(frame, minister_badge_t)[0] >= THRESHOLD):
                 print("🔔 頭像出現驚嘆號，有部長申請")
-                _run_minister_review_sequence(sct, *minister_ts, minister_blocked_ts)
+                _run_minister_review_sequence(sct, *minister_ts, minister_blocked_ts, minister_allowed_ts)
                 last_minister_run = time.time()
                 continue
 

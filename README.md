@@ -183,12 +183,25 @@ python DailyWork.py --console
 2. 點擊 `伺服器1194.png`
 3. 找部長卡左上角的 `部長驚嘆號.png`，點擊該部長卡
 4. 點擊 `列表.png` 開啟官員申請
-5. 只看列表第一列：申請者名字前的聯盟標籤符合 `拒絕聯盟/` 內任一張圖就點 `打叉.png` 並按 `確定.png`，其餘一律點 `打勾.png`；下一位會遞補到第一列，重複到列表清空。列表滑動動畫中不點，第一列的打勾鈕連續兩次截圖位置不變才判斷
+5. 依審核模式（介面「部長」分頁選擇，`MINISTER_REVIEW_MODE`）逐一處理申請者；打叉後會按 `確定.png`：
+   - 黑名單（`blacklist`，預設）：聯盟在 `拒絕聯盟/` 打叉，其餘一律打勾
+   - 白名單（`whitelist`）：聯盟在 `放行聯盟/` 打勾，其餘一律打叉
+   - 黑白名單（`both`）：`拒絕聯盟/` 打叉、`放行聯盟/` 打勾，其餘不處理、留在列表上
+
+   處理完的人會從列表消失、下一位遞補上來，所以一直判斷同一列，直到列表清空。黑白名單模式中，不處理的人會留在上方，程式改看下一列（列距 `MINISTER_ROW_PITCH`）。如果畫面上 `MINISTER_VISIBLE_ROWS` 列都不處理，就停止，剩下的留給你手動處理。這些人還在，驚嘆號就不會消失，冷卻時間過後會再進來檢查一次。
+
+   判斷聯盟前要先等列表停止滑動。之後每 `MINISTER_TAG_CONFIRM_INTERVAL` 秒（0.5）看一次，連續 `MINISTER_TAG_CONFIRM_COUNT` 次（3）打勾鈕位置和聯盟都一樣才點，避免公告突然蓋住聯盟標籤時判錯。看了 `MINISTER_TAG_CONFIRM_MAX_SAMPLES` 次都湊不到連續一致，就不點並停止審核這個職位。遮擋超過約 1 秒的話，會被當成沒有標籤（不在任何名單），依模式打勾、打叉或略過。
    - 例外：驚嘆號在左上角的副總統卡時，申請一律打叉，不看聯盟（範圍由 `MINISTER_VICE_PRESIDENT_REGION` 設定）
-6. 按 2 次 `ESC` 回部長總覽，還有其他驚嘆號就重複步驟 3～5
+6. 按 2 次 `ESC` 回部長總覽，還有其他驚嘆號就重複步驟 3～5（已處理過的職位不會再進去）
 7. 每 `MINISTER_ESC_INTERVAL` 秒按一次 `ESC` 回到主畫面（從申請列表算起共 4 下）
 
-要拒絕的聯盟放在 `icon/審核部長序列/拒絕聯盟/`，一張圖代表一個聯盟標籤（例如 `BTFC.png` 是「[BTFC]」），新增聯盟只要放圖進去。標籤圖請從真實的申請列表裁切：名片等其他畫面的字是細體，申請列表是粗體，從名片合成的 `[Clwn]` 實測只有 0.76，達不到門檻。資料夾內沒有任何圖時，序列會自動停用，避免把所有人都打勾。
+聯盟名單放在 `icon/審核部長序列/` 底下兩個資料夾：黑名單是 `拒絕聯盟/`（目前有 BTFC、Clwn），白名單是 `放行聯盟/`（目前有 Yan8、OppA、ZMbY、NZM）。一張圖代表一個聯盟標籤，例如 `BTFC.png` 是「[BTFC]」；新增聯盟只要把圖放進去。
+
+標籤圖請從電腦版真實的申請列表裁切。其他畫面字形不同，做出來的圖匹配度不夠：
+- 名片等畫面的字是細體，申請列表是粗體。從名片合成的 `[Clwn]` 實測只有 0.76，達不到門檻。
+- 手機版字距不同，手機截圖縮小後的 `[ZMbY]` 只有 0.53。
+
+目前模式需要的資料夾裡沒有任何圖時，序列會自動停用，避免把所有人都打勾或打叉。
 
 每一次點擊都要等目標連續兩次截圖位置不變（彈窗放大、列表滑動動畫已結束）才點，且兩次點擊至少間隔 `MINISTER_CLICK_INTERVAL` 秒。任何步驟在 `MINISTER_STEP_TIMEOUT` 秒內偵測不到需要的圖片，會依目前開到第幾層按對應次數的 `ESC` 退回主畫面。打叉只會點「同一列有打勾」的那顆，避免誤點內政部長頁自動上任列表的移除鍵。
 
@@ -234,4 +247,6 @@ python click_recorder.py --delay 3
 - `HUNT_SCROLL_STEPS` / `HUNT_SCROLL_INTERVAL`：狩獵序列縮小滾輪段數與每段間隔
 - `DONATE_INTERVAL` / `DONATE_STEP_TIMEOUT` / `DONATE_HOLD_SECONDS`：捐獻間隔、每步驟逾時與按住捐獻的秒數
 - `DONATE_AFTER_HOLD_DELAY` / `DONATE_ESC_COUNT` / `DONATE_ESC_INTERVAL`：放開捐獻後的等待、結束時按 ESC 的次數與間隔
+- `MINISTER_REVIEW_MODE`：審核模式 `blacklist` / `whitelist` / `both`（介面「部長」分頁的「審核模式」）
+- `MINISTER_TAG_CONFIRM_COUNT` / `MINISTER_TAG_CONFIRM_INTERVAL` / `MINISTER_TAG_CONFIRM_MAX_SAMPLES`：判斷聯盟要連續一致的次數、間隔與最多取樣次數
 - `MINISTER_REVIEW_COOLDOWN` / `MINISTER_STEP_TIMEOUT` / `MINISTER_DECISION_DELAY` / `MINISTER_ESC_INTERVAL` / `MINISTER_CLICK_INTERVAL`：審核部長冷卻、步驟逾時、打勾／打叉後等待、ESC 間隔與點擊最短間隔（預設 0.5 秒）

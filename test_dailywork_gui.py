@@ -112,12 +112,14 @@ class WindowTests(unittest.TestCase):
             variable.set(False)
         self.window.features['ENABLE_HELP_DETECTION'].set(True)
         self.window.values['RALLY_ENTRY_DELAY'].set('1.25')
+        self.window.minister_mode.set('白名單')
         with patch.object(engine, 'solve_screen_detection', side_effect=fake_run) as run:
             self.window.start()
             self.root.update()
             self.assertEqual(self.root.state(), 'iconic')
             self.assertEqual(engine.TARGET_IMAGES, [engine.HELP_IMAGE])
             self.assertEqual(engine.RALLY_ENTRY_DELAY, 1.25)
+            self.assertEqual(engine.MINISTER_REVIEW_MODE, 'whitelist')
             self.window.start()
             self.pump_until(entered.is_set)
             self.assertEqual(run.call_count, 1)
@@ -156,6 +158,7 @@ class WindowTests(unittest.TestCase):
         self.window.values['left'].set('-1920')
         self.window.values['TEMPLATE_SCALES'].set('0.9, 1.1')
         self.window.click_mode.set('固定座標')
+        self.window.minister_mode.set('黑白名單')
         self.window.save()
         self.assertTrue(self.settings_path.exists())
         self.assertEqual(engine.RALLY_ENTRY_DELAY, self.saved['RALLY_ENTRY_DELAY'])  # 儲存不直接改執行中的設定
@@ -166,6 +169,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.window.values['left'].get(), '-1920')
         self.assertEqual(self.window.values['TEMPLATE_SCALES'].get(), '0.9, 1.1')
         self.assertEqual(self.window.click_mode.get(), '固定座標')
+        self.assertEqual(self.window.minister_mode.get(), '黑白名單')
         self.assertIn('已載入', self.window.notice.cget('text'))
 
     def test_invalid_values_are_not_saved(self):
@@ -186,8 +190,10 @@ class WindowTests(unittest.TestCase):
             'features': {'ENABLE_HELP_DETECTION': 'yes'},
             'values': {'THRESHOLD': 'abc', 'RALLY_ENTRY_DELAY': 1.5, 'TEMPLATE_SCALES': 'x'},
             'click_mode': 'nowhere',
+            'minister_mode': 'nowhere',
         }), encoding='utf-8')
         self.reopen()
+        self.assertEqual(self.window.selected_minister_mode(), engine.MINISTER_REVIEW_MODE)
         self.assertEqual(self.window.features['ENABLE_HELP_DETECTION'].get(), engine.ENABLE_HELP_DETECTION)
         self.assertEqual(self.window.values['THRESHOLD'].get(), str(engine.THRESHOLD))
         self.assertEqual(self.window.values['RALLY_ENTRY_DELAY'].get(), '1.5')
