@@ -201,6 +201,9 @@ MINISTER_CONFIRM_IMAGE = _icon_path('審核部長序列', '確定.png')
 # 申請列表裁（列表是粗體，名片、手機版字形不同，匹配度不夠）。
 MINISTER_BLOCKED_ALLIANCE_DIR = _icon_path('審核部長序列', '拒絕聯盟')   # 黑名單
 MINISTER_ALLOWED_ALLIANCE_DIR = _icon_path('審核部長序列', '放行聯盟')   # 白名單
+# 各聯盟要放哪份名單（介面「部長」分頁勾選）：{聯盟: 'blocked'|'allowed'|'none'}，
+# 'none' 是兩份都不放；沒列在這裡的聯盟依圖片所在資料夾決定。
+MINISTER_ALLIANCE_CHOICES = {}
 # 審核模式（介面「部長」分頁可選）：
 #   'blacklist' 黑名單：拒絕聯盟打叉，其餘一律打勾
 #   'whitelist' 白名單：放行聯盟打勾，其餘一律打叉
@@ -335,6 +338,9 @@ IMAGE_ROIS = {
     MINISTER_AVATAR_BADGE_IMAGE: {"top": 0, "left": 0, "width": 120, "height": 130},
 }
 TEMPLATE_SCALE_OVERRIDES[MINISTER_AVATAR_BADGE_IMAGE] = (0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15)
+# 拒絕確認框的「確定」字邊銳利，大小差 1% 分數就掉很多：視窗寬約 1770→1780px 時，
+# 預設的 0.95／1.0／1.05 只剩 0.77（按了打叉卻不按確定），每 1% 試一次為 0.86；其他畫面最高 0.35。
+TEMPLATE_SCALE_OVERRIDES[MINISTER_CONFIRM_IMAGE] = tuple(round(0.95 + 0.01 * i, 2) for i in range(11))
 # 聯盟標籤（拒絕聯盟／放行聯盟資料夾內每一張）的縮放：名字太長時遊戲會把整行
 # 「[標籤] 名字」縮小塞進欄位（實測 [ZMbY] Faisal Al shammari 縮成約 0.9 倍，只有 0.76）。
 # 放寬到 0.7 後各聯盟自己那列 ≥0.92（含整行縮到 0.75 倍的合成列），誤認別的聯盟最高 0.72。
@@ -899,9 +905,22 @@ def _click_stable(sct, t, timeout):
     return True
 
 
-def _load_alliance_tags(folder):
-    """載入聯盟名單資料夾（拒絕聯盟／放行聯盟）內所有聯盟標籤圖，縮放用 MINISTER_TAG_SCALES。"""
-    paths = sorted(folder.glob('*.png')) if folder.is_dir() else []
+def list_alliance_tags():
+    """列出兩個聯盟資料夾內所有標籤圖：{聯盟: (圖片路徑, 資料夾對應的預設名單)}。
+
+    同一個聯盟兩邊都有圖時以拒絕聯盟為準。
+    """
+    tags = {}
+    for kind, folder in (('blocked', MINISTER_BLOCKED_ALLIANCE_DIR), ('allowed', MINISTER_ALLOWED_ALLIANCE_DIR)):
+        for path in sorted(folder.glob('*.png')) if folder.is_dir() else []:
+            tags.setdefault(path.stem, (path, kind))
+    return tags
+
+
+def _load_alliance_tags(kind):
+    """載入屬於 kind（'blocked' 黑名單／'allowed' 白名單）的聯盟標籤圖，縮放用 MINISTER_TAG_SCALES。"""
+    paths = [path for name, (path, default) in list_alliance_tags().items()
+             if MINISTER_ALLIANCE_CHOICES.get(name, default) == kind]
     for path in paths:
         TEMPLATE_SCALE_OVERRIDES[path] = MINISTER_TAG_SCALES
     return [t for t in (_load_template(path) for path in paths) if t is not None]
@@ -1229,16 +1248,16 @@ def solve_screen_detection():
             MINISTER_AVATAR_IMAGE, MINISTER_SERVER_IMAGE, MINISTER_BADGE_IMAGE, MINISTER_LIST_IMAGE,
             MINISTER_APPROVE_IMAGE, MINISTER_REJECT_IMAGE, MINISTER_CONFIRM_IMAGE,
         )]
-        minister_blocked_ts = _load_alliance_tags(MINISTER_BLOCKED_ALLIANCE_DIR)
-        minister_allowed_ts = _load_alliance_tags(MINISTER_ALLOWED_ALLIANCE_DIR)
+        minister_blocked_ts = _load_alliance_tags('blocked')
+        minister_allowed_ts = _load_alliance_tags('allowed')
         if MINISTER_REVIEW_MODE not in MINISTER_REVIEW_MODES:
             minister_problem = f"未知的審核模式 {MINISTER_REVIEW_MODE!r}"
         elif minister_badge_t is None or any(t is None for t in minister_ts):
             minister_problem = "必要圖片不齊全"
         elif MINISTER_REVIEW_MODE != 'whitelist' and not minister_blocked_ts:
-            minister_problem = f"{MINISTER_BLOCKED_ALLIANCE_DIR} 內沒有任何聯盟標籤圖"
+            minister_problem = "黑名單沒有任何聯盟（未勾選或沒有標籤圖）"
         elif MINISTER_REVIEW_MODE != 'blacklist' and not minister_allowed_ts:
-            minister_problem = f"{MINISTER_ALLOWED_ALLIANCE_DIR} 內沒有任何聯盟標籤圖"
+            minister_problem = "白名單沒有任何聯盟（未勾選或沒有標籤圖）"
     minister_ready = ENABLE_MINISTER_REVIEW_SEQUENCE and minister_problem is None
 
     print(f"--- 獨立冷卻模式啟動 ---")

@@ -172,6 +172,58 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.window.minister_mode.get(), '黑白名單')
         self.assertIn('已載入', self.window.notice.cget('text'))
 
+    def test_alliance_lists_can_be_picked_saved_and_applied(self):
+        tags = engine.list_alliance_tags()
+        name = next(n for n, (_path, kind) in tags.items() if kind == 'allowed')
+        self.assertEqual(self.window.alliances, {n: kind for n, (_path, kind) in tags.items()})  # 預設依資料夾
+        self.window.page.set('部長')
+        self.window.show_page()
+        self.root.update()
+        self.window.alliance_buttons['blocked'].invoke()
+        self.root.update()
+        boxes = {w.cget('text'): w for w in self.window.alliance_panel.winfo_children() if w.winfo_class() == 'TCheckbutton'}
+        self.assertEqual(set(boxes), set(tags))  # 兩個資料夾的聯盟都能選
+        boxes[name].invoke()
+        self.assertIn(name, self.window.alliances_in('blocked'))
+        self.assertNotIn(name, self.window.alliances_in('allowed'))
+        boxes[name].invoke()
+        self.assertEqual(self.window.alliances[name], 'none')
+        self.window.alliance_buttons['blocked'].invoke()
+        self.assertIsNone(self.window.alliance_panel)
+        self.window.alliance_buttons['blocked'].invoke()
+        self.window.alliance_panel.winfo_children()[0].event_generate('<Button-1>')
+        self.assertIsNotNone(self.window.alliance_panel)  # 點選單裡面不收起
+        self.window.log.event_generate('<Button-1>')
+        self.assertIsNone(self.window.alliance_panel)  # 點外面收起
+        self.window.save()
+        self.reopen()
+        self.assertEqual(self.window.alliances[name], 'none')
+        self.window.choose_alliance(name, 'blocked', True)
+        with patch.object(engine, 'solve_screen_detection'):
+            self.window.start()
+            self.pump_until(lambda: self.window.worker is None)
+        loaded = {kind: {Path(t['name']).stem for t in engine._load_alliance_tags(kind)} for kind in ('blocked', 'allowed')}
+        self.assertIn(name, loaded['blocked'])
+        self.assertNotIn(name, loaded['allowed'])
+
+    def test_alliance_added_after_saving_uses_its_folder(self):
+        self.window.save()
+        self.reopen()
+        tags = dict(engine.list_alliance_tags(), NEWA=(Path('NEWA.png'), 'allowed'))
+        with patch.object(engine, 'list_alliance_tags', return_value=tags):
+            self.window.refresh_alliances()
+        self.assertIn('NEWA', self.window.alliances_in('allowed'))
+
+    def test_empty_list_needed_by_mode_blocks_start(self):
+        self.window.features['ENABLE_MINISTER_REVIEW_SEQUENCE'].set(True)
+        self.window.minister_mode.set('白名單')
+        for name in list(self.window.alliances):
+            self.window.choose_alliance(name, 'blocked', True)
+        with patch('dailywork_gui.messagebox.showerror') as error:
+            self.window.start()
+        error.assert_called_once()
+        self.assertIsNone(self.window.worker)
+
     def test_invalid_values_are_not_saved(self):
         self.window.values['THRESHOLD'].set('2')
         with patch('dailywork_gui.messagebox.showerror') as error:
@@ -191,9 +243,11 @@ class WindowTests(unittest.TestCase):
             'values': {'THRESHOLD': 'abc', 'RALLY_ENTRY_DELAY': 1.5, 'TEMPLATE_SCALES': 'x'},
             'click_mode': 'nowhere',
             'minister_mode': 'nowhere',
+            'minister_alliances': {'NEX4': ['blocked'], 'BTFC': 3},
         }), encoding='utf-8')
         self.reopen()
         self.assertEqual(self.window.selected_minister_mode(), engine.MINISTER_REVIEW_MODE)
+        self.assertEqual(self.window.alliance_choices, {})
         self.assertEqual(self.window.features['ENABLE_HELP_DETECTION'].get(), engine.ENABLE_HELP_DETECTION)
         self.assertEqual(self.window.values['THRESHOLD'].get(), str(engine.THRESHOLD))
         self.assertEqual(self.window.values['RALLY_ENTRY_DELAY'].get(), '1.5')

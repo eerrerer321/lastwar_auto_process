@@ -9,7 +9,7 @@ import tkinter as tk
 import traceback
 from contextlib import redirect_stdout
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import font as tkfont, messagebox, ttk
 
 
 FEATURES = (
@@ -89,6 +89,9 @@ PARAMETERS = {
 
 CLICK_MODES = (('center', '圖片中心'), ('fixed', '固定座標'))
 MINISTER_MODES = (('blacklist', '黑名單'), ('whitelist', '白名單'), ('both', '黑白名單'))
+ALLIANCE_TEXT_WIDTH = 22  # 欄位文字寬度（以數字 0 的寬度計），固定寬度避免名單太長撐寬欄位
+# 聯盟名單：名單代號、顯示名稱、會用到這份名單的審核模式。
+ALLIANCE_LISTS = (('blocked', '黑名單', ('blacklist', 'both')), ('allowed', '白名單', ('whitelist', 'both')))
 
 # 「儲存為預設」寫入的設定檔放在程式旁邊；打包成 exe 時放 exe 旁，而不是每次都會清掉的解壓暫存目錄。
 if getattr(sys, 'frozen', False):
@@ -369,6 +372,12 @@ def _build_theme(root):
                     selectbackground=C['accent'], selectforeground=C['on_accent'])
     style.map('Field.TEntry', foreground=[('disabled', C['dim'])])
 
+    # 展開聯盟勾選選單的下拉欄位：外觀同輸入框。
+    style.layout('Pick.TButton', wrapped([('Button.padding', {'sticky': 'nsew', 'children': [
+        ('Button.label', {'sticky': 'w'})]})])('Field.bg'))
+    style.configure('Pick.TButton', foreground=C['text'], font=_font(19), padding=(12, 6), anchor='w')
+    style.map('Pick.TButton', foreground=[('disabled', C['dim'])])
+
     # 分頁列與點擊位置的分段按鈕（底色同輸入框）。
     tab_on = image('tab_on', 24, 24, C['field'], _box(0, 0, 24, 24, 9, C['tab_on']))
     tab_off = image('tab_off', 24, 24, C['field'], [])
@@ -403,6 +412,7 @@ def _build_theme(root):
     ]})])('Switch.row'))
     style.configure('Switch.TCheckbutton', foreground=C['text'], font=_font(20), padding=(14, 12))
     style.map('Switch.TCheckbutton', foreground=[('disabled', C['dim'])])
+    style.configure('Pick.Switch.TCheckbutton', font=_font(19), padding=(12, 6))  # 聯盟勾選選單：較矮的開關列
 
     # 紀錄區捲軸：無箭頭的細捲軸。
     style.layout('Log.Vertical.TScrollbar', [('Vertical.Scrollbar.trough', {'sticky': 'ns', 'children': [
@@ -447,6 +457,8 @@ class DailyWorkWindow:
         self.features = {}
         self.values = {}
         self.pages = {}
+        self.alliance_panel = None
+        self.alliance_buttons = {}
         root.title('LastWar 日常自動化')
         root.geometry('1000x760')
         root.minsize(980, 740)
@@ -463,6 +475,8 @@ class DailyWorkWindow:
             saved = {}
             notice = ('設定檔無法讀取，已改用程式預設值', 'warn')
             self.messages.put_nowait(f'{error}\n')
+        self.alliance_choices = {name: kind for name, kind in _section(saved, 'minister_alliances').items()
+                                 if kind in ('blocked', 'allowed', 'none')}
 
         body = ttk.Frame(root, padding=(18, 12, 18, 10), style='App.TFrame')
         body.pack(fill='both', expand=True)
@@ -561,6 +575,11 @@ class DailyWorkWindow:
                 cell, self.minister_mode = self.add_segment(page, '審核模式', MINISTER_MODES,
                                                             saved_minister_mode, self.engine.MINISTER_REVIEW_MODE)
                 cells.append(cell)
+                cells += [self.add_alliance_picker(page, kind, label) for kind, label, _modes in ALLIANCE_LISTS]
+                self.refresh_alliances()
+                # 點選單以外的地方或按 Esc 就收起來
+                self.root.bind('<Button-1>', self.click_outside_alliances, add='+')
+                self.root.bind('<Escape>', lambda _event: self.close_alliances(), add='+')
             for index, cell in enumerate(cells):
                 cell.grid(row=index // 2, column=index % 2, sticky='ew', pady=(0, 8),
                           padx=(0, 8) if index % 2 == 0 else (8, 0))
@@ -601,6 +620,75 @@ class DailyWorkWindow:
             widget.pack(side='left', fill='x', expand=True)
             self.inputs.append(widget)
         return cell, variable
+
+    # -------------------------------------------------------- 聯盟名單 --
+    def add_alliance_picker(self, page, kind, label):
+        cell = self.field_cell(page, f'{label}聯盟（點開勾選）')
+        button = ttk.Button(cell, style='Pick.TButton', width=ALLIANCE_TEXT_WIDTH, command=lambda: self.toggle_alliances(kind))
+        button.pack(fill='x')
+        self.alliance_buttons[kind] = button
+        self.inputs.append(button)
+        return cell
+
+    def refresh_alliances(self):
+        """重新掃描標籤圖並更新欄位文字；沒勾選過的聯盟依圖片所在資料夾決定名單。"""
+        self.alliances = {name: self.alliance_choices.get(name, default)
+                          for name, (_path, default) in self.engine.list_alliance_tags().items()}
+        for kind, button in self.alliance_buttons.items():
+            names = self.alliances_in(kind)
+            text = f"▾  {len(names)} 個：{'、'.join(names)}" if names else '▾  未勾選'
+            font = tkfont.Font(root=self.root, font=_font(19))
+            limit = ALLIANCE_TEXT_WIDTH * font.measure('0')
+            if font.measure(text) > limit:
+                while font.measure(text + '…') > limit:
+                    text = text[:-1]
+                text = text.rstrip('、') + '…'
+            button.configure(text=text)
+
+    def alliances_in(self, kind):
+        return [name for name, chosen in self.alliances.items() if chosen == kind]
+
+    def choose_alliance(self, name, kind, selected):
+        """一個聯盟只會在一份名單：勾選就移到 kind，取消勾選則兩份都不放。"""
+        self.alliance_choices[name] = kind if selected else 'none'
+        self.refresh_alliances()
+
+    def toggle_alliances(self, kind):
+        opened = self.alliance_panel.kind if self.alliance_panel is not None else None
+        self.close_alliances()
+        if opened == kind:
+            return
+        self.refresh_alliances()
+        label, other = ('黑名單', '白名單') if kind == 'blocked' else ('白名單', '黑名單')
+        page, button = self.pages['部長'], self.alliance_buttons[kind]
+        panel = tk.Frame(self.root, bg=C['card'], highlightthickness=1, highlightbackground=C['accent'], padx=8, pady=8)
+        panel.kind = kind
+        panel.columnconfigure((0, 1, 2), weight=1, uniform='alliance')
+        ttk.Label(panel, text=f'勾選要放進{label}的聯盟；原本在{other}的會自動移過來。',
+                  style='Hint.TLabel').grid(row=0, column=0, columnspan=3, sticky='w', padx=12, pady=(0, 4))
+        panel.variables = {}
+        for index, (name, chosen) in enumerate(self.alliances.items()):
+            variable = panel.variables[name] = tk.BooleanVar(self.root, value=chosen == kind)
+            ttk.Checkbutton(panel, text=name, variable=variable, style='Pick.Switch.TCheckbutton',
+                            command=lambda n=name, v=variable: self.choose_alliance(n, kind, v.get())
+                            ).grid(row=1 + index // 3, column=index % 3, sticky='ew')
+        # 疊在紀錄區上方，不撐高分頁；貼齊欄位下緣、與整個分頁同寬。
+        panel.place(x=page.winfo_rootx() - self.root.winfo_rootx(), width=page.winfo_width(),
+                    y=button.winfo_rooty() - self.root.winfo_rooty() + button.winfo_height() + 4)
+        panel.lift()
+        self.alliance_panel = panel
+
+    def close_alliances(self):
+        if self.alliance_panel is not None:
+            self.alliance_panel.destroy()
+            self.alliance_panel = None
+
+    def click_outside_alliances(self, event):
+        # 下拉欄位本身由 toggle_alliances 處理，這裡收掉的話會馬上又被打開。
+        if self.alliance_panel is None or event.widget in self.alliance_buttons.values():
+            return
+        if not str(event.widget).startswith(str(self.alliance_panel)):
+            self.close_alliances()
 
     def build_log(self, parent):
         card = ttk.Frame(parent, style='Console.TFrame', padding=5)
@@ -659,6 +747,7 @@ class DailyWorkWindow:
             'values': settings,
             'click_mode': self.selected_click_mode(),
             'minister_mode': self.selected_minister_mode(),
+            'minister_alliances': self.alliances,
         }
         try:
             write_saved_settings(SETTINGS_PATH, data)
@@ -673,6 +762,12 @@ class DailyWorkWindow:
         try:
             if not any(variable.get() for variable in self.features.values()):
                 raise ValueError('請至少勾選一個功能。')
+            self.close_alliances()
+            self.refresh_alliances()
+            if self.features['ENABLE_MINISTER_REVIEW_SEQUENCE'].get():
+                for kind, label, modes in ALLIANCE_LISTS:
+                    if self.selected_minister_mode() in modes and not self.alliances_in(kind):
+                        raise ValueError(f'審核部長：目前的審核模式需要{label}，請至少勾選一個{label}聯盟。')
             settings = parse_settings(self.current_values())
         except ValueError as error:
             messagebox.showerror('參數有誤', str(error), parent=self.root)
@@ -686,6 +781,7 @@ class DailyWorkWindow:
                 setattr(self.engine, name, value)
         self.engine.CLICK_MODE = self.selected_click_mode()
         self.engine.MINISTER_REVIEW_MODE = self.selected_minister_mode()
+        self.engine.MINISTER_ALLIANCE_CHOICES = dict(self.alliances)
         self.engine.TARGET_IMAGES = [
             getattr(self.engine, image) for flag, image in (
                 ('ENABLE_TAKEMYHEAL_DETECTION', 'TAKEMYHEAL_IMAGE'),
