@@ -320,6 +320,34 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(engine._load_template(engine.RALLY_NOTIFY_IMAGE)['roi'],
                          engine.IMAGE_ROIS[engine.RALLY_NOTIFY_IMAGE])  # 沒框過的維持內建
 
+    def test_region_selector_shows_the_image_to_frame(self):
+        frame = engine.np.zeros((1080, 1920, 3), engine.np.uint8)
+        region = {'left': -4000, 'top': 0, 'width': 1920, 'height': 1080}  # 開在螢幕外，測試不干擾畫面
+        sample = engine._imread_unicode(engine.HELP_IMAGE)
+
+        def shown_preview(selector):
+            canvas = selector.winfo_children()[0]
+            items = [item for item in canvas.find_all() if canvas.type(item) == 'image'
+                     and canvas.itemcget(item, 'image') == str(selector.preview)]
+            self.assertEqual(len(items), 1)  # 「要框的圖」有畫在框選畫面上
+            return canvas.coords(items[0])
+
+        self.root.withdraw()
+        selector = self.window.open_roi_selector('HELP_IMAGE', frame, region)
+        self.root.update()
+        self.assertGreaterEqual(selector.preview.height(), sample.shape[0])  # 小圖示會放大顯示
+        self.assertLess(shown_preview(selector)[1], 200)  # 提示列預設在上方
+        selector.event_generate('<Escape>')
+        self.root.update()
+        # 目前範圍貼在畫面最上面時，提示列改放下方，免得蓋住藍虛線
+        self.window.set_roi('HELP_IMAGE', {'top': 0, 'left': -3900, 'width': 300, 'height': 100})
+        self.root.withdraw()
+        selector = self.window.open_roi_selector('HELP_IMAGE', frame, region)
+        self.root.update()
+        self.assertGreater(shown_preview(selector)[1], 900)
+        selector.event_generate('<Escape>')
+        self.root.update()
+
     def test_alliance_added_after_saving_uses_its_folder(self):
         self.window.save()
         self.reopen()

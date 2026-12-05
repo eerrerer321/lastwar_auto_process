@@ -106,6 +106,8 @@ ROI_IMAGES = (
 )
 ROI_TEXT_WIDTH = 17        # 範圍欄位文字寬度（以數字 0 的寬度計）
 ROI_CAPTURE_DELAY_MS = 400  # 藏起中控台後等多久再截圖，讓遊戲畫面露出來
+ROI_PREVIEW_HEIGHT = 72     # 框選畫面上「要框的圖」放大到約這個高度（像素）
+ROI_PREVIEW_MAX_ZOOM = 3.0
 MINISTER_MODES = (('blacklist', '黑名單'), ('whitelist', '白名單'), ('both', '黑白名單'))
 ALLIANCE_TEXT_WIDTH = 22  # 欄位文字寬度（以數字 0 的寬度計），固定寬度避免名單太長撐寬欄位
 # 聯盟名單：名單代號、顯示名稱、會用到這份名單的審核模式。
@@ -663,16 +665,36 @@ class DailyWorkWindow:
             x, y = current['left'] - region['left'], current['top'] - region['top']
             canvas.create_rectangle(x, y, x + current['width'], y + current['height'],
                                     outline='#5B9BFF', width=2, dash=(6, 4))
+        marks = []  # 畫面上已標出的位置（綠框、藍虛線）的上下緣，用來決定提示列放上面還是下面
+        if current is not None:
+            marks.append((current['top'] - region['top'], current['top'] - region['top'] + current['height']))
         if template is not None:
             value, loc, variant = self.engine._match(frame, dict(template, roi=None))
             if value >= self.engine.THRESHOLD:
                 canvas.create_rectangle(loc[0], loc[1], loc[0] + variant['w'], loc[1] + variant['h'],
                                         outline=C['ok'], width=3)
+                marks.append((loc[1], loc[1] + variant['h']))
+        # 提示列：左邊放這張圖目前用來比對的圖片（放大顯示），讓人知道要框的是什麼
+        preview = self.engine._imread_unicode(path)
+        if preview is not None:
+            scale = min(ROI_PREVIEW_MAX_ZOOM, max(1.0, ROI_PREVIEW_HEIGHT / preview.shape[0]))
+            preview = cv2.resize(preview, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            top.preview = tk.PhotoImage(master=top, data=base64.b64encode(cv2.imencode('.png', preview)[1].tobytes()))
+        bar_h = max(80, (preview.shape[0] if preview is not None else 0) + 24)
+        bar_y = 0 if not any(upper < bar_h for upper, _lower in marks) else region['height'] - bar_h
+        canvas.create_rectangle(0, bar_y, region['width'], bar_y + bar_h, fill='#000000', stipple='gray75', outline='')
+        text_x = 24
+        if preview is not None:
+            canvas.create_text(text_x, bar_y + bar_h // 2, text='要框的圖', fill=C['accent'], font=_font(20), anchor='w')
+            image_x = text_x + 100
+            canvas.create_rectangle(image_x - 3, bar_y + 9, image_x + preview.shape[1] + 3, bar_y + bar_h - 9,
+                                    outline=C['accent'], width=2, fill=C['card'])
+            canvas.create_image(image_x, bar_y + bar_h // 2, image=top.preview, anchor='w')
+            text_x = image_x + preview.shape[1] + 30
         tip = (f'拖曳框出「{label}」可能出現的範圍（建議比圖示大一圈，容納視窗偏移）\n'
                f'綠框＝目前偵測到的位置　藍虛線＝目前範圍　Esc 或右鍵取消')
-        canvas.create_rectangle(0, 0, region['width'], 70, fill='#000000', stipple='gray50', outline='')
-        message = canvas.create_text(region['width'] // 2, 35, text=tip, fill='#FFFFFF', font=_font(20),
-                                     justify='center')
+        message = canvas.create_text(text_x, bar_y + bar_h // 2, text=tip, fill='#FFFFFF', font=_font(20),
+                                     anchor='w')
         state = {'start': None, 'box': None}
 
         def close():
