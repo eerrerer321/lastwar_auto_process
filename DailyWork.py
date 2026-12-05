@@ -1,3 +1,8 @@
+import atexit
+import base64
+import queue
+import re
+import subprocess
 import cv2
 import numpy as np
 import mss
@@ -204,6 +209,11 @@ MINISTER_ALLOWED_ALLIANCE_DIR = _icon_path('審核部長序列', '放行聯盟')
 # 各聯盟要放哪份名單（介面「部長」分頁勾選）：{聯盟: 'blocked'|'allowed'|'none'}，
 # 'none' 是兩份都不放；沒列在這裡的聯盟依圖片所在資料夾決定。
 MINISTER_ALLIANCE_CHOICES = {}
+# 聯盟代號先用 Windows 內建 OCR 讀文字比對名單（與畫面縮放無關），讀不出來或不在名單再用標籤圖。
+# 名單裡只有打字輸入、沒有標籤圖的聯盟，只能靠 OCR 認出來。
+MINISTER_OCR_ENABLED = True
+MINISTER_OCR_START_TIMEOUT = 15.0   # 第一次啟動 OCR 程序最多等幾秒
+MINISTER_OCR_TIMEOUT = 3.0          # 每張圖最多等幾秒；逾時就本次執行停用 OCR
 # 審核模式（介面「部長」分頁可選）：
 #   'blacklist' 黑名單：拒絕聯盟打叉，其餘一律打勾
 #   'whitelist' 白名單：放行聯盟打勾，其餘一律打叉
@@ -337,14 +347,20 @@ IMAGE_ROIS = {
     # 頭像左上的驚嘆號，實測位置 (6~9,35~37)-(29,58)；只看頭像那一角
     MINISTER_AVATAR_BADGE_IMAGE: {"top": 0, "left": 0, "width": 120, "height": 130},
 }
+# 介面「範圍」分頁用滑鼠框選的搜尋區域，優先於 IMAGE_ROIS：{圖片路徑: ROI 或 None}，
+# None 表示改回整個畫面搜尋。按「執行」時由介面寫入。
+CUSTOM_IMAGE_ROIS = {}
 TEMPLATE_SCALE_OVERRIDES[MINISTER_AVATAR_BADGE_IMAGE] = (0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15)
 # 拒絕確認框的「確定」字邊銳利，大小差 1% 分數就掉很多：視窗寬約 1770→1780px 時，
 # 預設的 0.95／1.0／1.05 只剩 0.77（按了打叉卻不按確定），每 1% 試一次為 0.86；其他畫面最高 0.35。
 TEMPLATE_SCALE_OVERRIDES[MINISTER_CONFIRM_IMAGE] = tuple(round(0.95 + 0.01 * i, 2) for i in range(11))
 # 聯盟標籤（拒絕聯盟／放行聯盟資料夾內每一張）的縮放：名字太長時遊戲會把整行
 # 「[標籤] 名字」縮小塞進欄位（實測 [ZMbY] Faisal Al shammari 縮成約 0.9 倍，只有 0.76）。
-# 放寬到 0.7 後各聯盟自己那列 ≥0.92（含整行縮到 0.75 倍的合成列），誤認別的聯盟最高 0.72。
-MINISTER_TAG_SCALES = (0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.05)
+# 反過來名字短時標籤是原尺寸，可能比模板大：ZMbY.png 裁自長名字那列，短名字
+# [ZMbY] Nooouf11 的標籤是模板的 1.11 倍，上限只到 1.05 時只有 0.79 而被白名單拒絕。
+# 0.7～1.25 時，真實列＋整行縮放 0.75～1.15 倍＋視窗偏移共 168 例全對：
+# 自己那列最低 0.84，誤認別的聯盟最高 0.72。
+MINISTER_TAG_SCALES = tuple(round(0.7 + 0.05 * i, 2) for i in range(12))
 # ===========================================
 
 
@@ -399,7 +415,7 @@ def _load_template(path):
         else:
             scaled_img = cv2.resize(img, (scaled_w, scaled_h), interpolation=cv2.INTER_AREA)
         variants.append({'img': scaled_img, 'w': scaled_w, 'h': scaled_h, 'scale': scale})
-    roi = IMAGE_ROIS.get(path)
+    roi = CUSTOM_IMAGE_ROIS[path] if path in CUSTOM_IMAGE_ROIS else IMAGE_ROIS.get(path)
     if roi is not None:
         # ROI 比模板還小的話，該圖示會永遠比對不到，且不會有任何錯誤訊息，
         # 這裡先擋下來，避免設錯 ROI 後功能靜默失效。
@@ -904,6 +920,178 @@ def _click_stable(sct, t, timeout):
     _sleep(SEQUENCE_AFTER_CLICK_DELAY)
     return True
 
+# ---------------------------------------------------------------- 聯盟 OCR --
+# 申請者名字前的「[聯盟代號]」先用 Windows 內建 OCR（Windows.Media.Ocr，系統自帶、免安裝）
+# 讀成文字再比對名單，跟畫面縮放無關；讀不出來或讀到的不在名單，才改用標籤圖比對。
+# Python 端沒有 WinRT 套件，所以開一個常駐的 PowerShell 程序負責 OCR：每次傳一行 base64 的 PNG，讀回一行文字。
+_OCR_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+    $null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+    $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    function Await($operation, $type) {
+        $task = $asTask.MakeGenericMethod($type).Invoke($null, @($operation)); $task.Wait(); $task.Result
+    }
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US'))
+    if ($null -eq $engine) { throw '系統沒有英文（en-US）OCR 語言' }
+} catch {
+    [Console]::Out.WriteLine('ERR ' + $_.Exception.Message); [Console]::Out.Flush(); exit 1
+}
+[Console]::Out.WriteLine('READY'); [Console]::Out.Flush()
+while ($null -ne ($data = [Console]::In.ReadLine())) {
+    try {
+        $memory = New-Object System.IO.MemoryStream(, [Convert]::FromBase64String($data))
+        $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($memory)
+        try {
+            $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+        } finally { $stream.Dispose(); $memory.Dispose() }
+        [Console]::Out.WriteLine('OK ' + (($result.Lines | ForEach-Object { $_.Text }) -join "`t"))
+    } catch {
+        [Console]::Out.WriteLine('ERR ' + $_.Exception.Message)
+    }
+    [Console]::Out.Flush()
+}
+"""
+
+
+class _WindowsOcr:
+    """常駐的 PowerShell OCR 程序。任何錯誤或逾時都回傳 None，並在本次執行中停用（改用標籤圖）。"""
+
+    def __init__(self):
+        self.process = None
+        self.lines = None
+        self.disabled = None  # 停用原因；None 表示可用
+
+    def reset(self):
+        """每次按「執行」重新給 OCR 一次機會。"""
+        self.disabled = None
+
+    def _start(self):
+        script = base64.b64encode(_OCR_SCRIPT.encode('utf-16-le')).decode('ascii')
+        self.process = subprocess.Popen(
+            ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', script],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            encoding='utf-8', errors='replace', bufsize=1,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        self.lines = queue.Queue()
+        threading.Thread(target=self._pump, args=(self.process, self.lines), daemon=True).start()
+        first = self._next_line(MINISTER_OCR_START_TIMEOUT)
+        if first != 'READY':
+            raise RuntimeError(first or f'{MINISTER_OCR_START_TIMEOUT:.0f} 秒內沒有啟動')
+
+    @staticmethod
+    def _pump(process, lines):
+        for line in process.stdout:
+            lines.put(line.rstrip('\r\n'))
+        lines.put(None)
+
+    def _next_line(self, timeout):
+        try:
+            return self.lines.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def read(self, image):
+        """回傳辨識出的各行文字（list）；無法使用時回傳 None。"""
+        if self.disabled is not None:
+            return None
+        try:
+            if self.process is None or self.process.poll() is not None:
+                self._start()
+            encoded, buffer = cv2.imencode('.png', image)
+            if not encoded:
+                raise RuntimeError('無法編碼圖片')
+            self.process.stdin.write(base64.b64encode(buffer.tobytes()).decode('ascii') + '\n')
+            self.process.stdin.flush()
+            line = self._next_line(MINISTER_OCR_TIMEOUT)
+            if line is None or not line.startswith('OK'):
+                raise RuntimeError(line or f'{MINISTER_OCR_TIMEOUT:.0f} 秒內沒有回應')
+            return [text for text in line[3:].split('\t') if text]
+        except Exception as error:  # OCR 只是輔助，任何問題都不能讓審核中斷
+            self.disabled = str(error)
+            print(f"⚠️ Windows OCR 無法使用（{error}），本次執行改用聯盟標籤圖比對")
+            self.close()
+            return None
+
+    def close(self):
+        if self.process is not None:
+            try:
+                self.process.kill()
+                self.process.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            self.process = None
+
+
+_OCR = _WindowsOcr()
+atexit.register(_OCR.close)
+
+# OCR 容易混淆的字視為同一個字；比對前名單與辨識結果都先轉換，大小寫也不分。
+# 實測 Yan8 的 8 常被讀成 g，所以 G 也併入 8/B。
+_OCR_CONFUSABLE = str.maketrans({'0': 'O', '1': 'I', 'L': 'I', '8': 'B', 'G': 'B', '5': 'S', '2': 'Z'})
+_ALLIANCE_CODE = re.compile(r'[A-Za-z0-9]{3,4}')
+_OCR_OPEN_BRACKET = re.compile(r'[\[(]')  # 左括號常被讀成「(」
+
+
+def is_alliance_code(code):
+    """聯盟代號是 3～4 碼英文或數字。"""
+    return bool(_ALLIANCE_CODE.fullmatch(code))
+
+
+def normalize_alliance(code):
+    """轉成 OCR 比對用的形式：大寫，並把容易認錯的字（0/O、1/I/l、8/B/g、5/S、2/Z）統一。"""
+    return code.upper().translate(_OCR_CONFUSABLE)
+
+
+def _ocr_alliance_codes(lines):
+    """從 OCR 結果取出可能的聯盟代號。
+
+    畫面一定是「[代號] 名字」：取左括號（「[」或被讀成的「(」）後到第一個空白的那段，
+    右括號常被讀成 1、l、I、J，所以固定去掉最後一個字；萬一右括號沒被讀出來，
+    不去掉的那個也列為候選。沒有讀到左括號（例如被裁掉）就不採用，避免把名字誤當代號。
+    """
+    for line in lines:
+        bracket = _OCR_OPEN_BRACKET.search(line)
+        if bracket is None:
+            continue
+        token = line[bracket.end():].split(' ', 1)[0]
+        candidates = [token[:-1]] if token.endswith(']') else [token[:-1], token]
+        return [code for code in candidates if is_alliance_code(code)]
+    return []
+
+
+def _ocr_alliance(lines, blocked_names, allowed_names):
+    """回傳 (名單結果, 讀到的代號)；名單結果為 (類別, 聯盟) 或 None（不在名單、讀不出來、對到兩個以上）。"""
+    codes = _ocr_alliance_codes(lines or [])
+    listed = {}
+    for kind, names in (('blocked', blocked_names), ('allowed', allowed_names)):
+        for name in names:
+            listed.setdefault(normalize_alliance(name), (kind, name))
+    hits = {listed[key] for key in map(normalize_alliance, codes) if key in listed}
+    return (hits.pop() if len(hits) == 1 else None), (codes[0] if codes else None)
+
+
+def _name_line(frame, ax, ay):
+    """打勾鈕 (ax, ay) 那一列的「[代號] 名字」那行，放大 3 倍給 OCR。
+
+    標籤左緣約在打勾鈕左側 266px（名字太長整行縮小時更靠左），左邊多留到 305px 以容許縮放；
+    讀到頭像框也沒關係，解析時只看「[」之後。
+    """
+    line = frame[max(0, ay - 36):ay + 7, max(0, ax - 305):max(0, ax - 40)]
+    line = cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+    return cv2.copyMakeBorder(line, 30, 30, 30, 30, cv2.BORDER_REPLICATE)
+
 
 def list_alliance_tags():
     """列出兩個聯盟資料夾內所有標籤圖：{聯盟: (圖片路徑, 資料夾對應的預設名單)}。
@@ -917,6 +1105,19 @@ def list_alliance_tags():
     return tags
 
 
+def alliance_names(kind):
+    """屬於 kind（'blocked'／'allowed'）的聯盟代號：標籤圖與介面打字輸入的都算。"""
+    tags = list_alliance_tags()
+    names = sorted(set(tags) | set(MINISTER_ALLIANCE_CHOICES), key=str.lower)
+    return [name for name in names
+            if MINISTER_ALLIANCE_CHOICES.get(name, tags[name][1] if name in tags else 'none') == kind]
+
+
+def _load_alliance_list(kind):
+    """一份名單：{'names': 聯盟代號（給 OCR）, 'templates': 有標籤圖的聯盟模板（備援）}。"""
+    return {'names': alliance_names(kind), 'templates': _load_alliance_tags(kind)}
+
+
 def _load_alliance_tags(kind):
     """載入屬於 kind（'blocked' 黑名單／'allowed' 白名單）的聯盟標籤圖，縮放用 MINISTER_TAG_SCALES。"""
     paths = [path for name, (path, default) in list_alliance_tags().items()
@@ -926,25 +1127,35 @@ def _load_alliance_tags(kind):
     return [t for t in (_load_template(path) for path in paths) if t is not None]
 
 
-def _classify_applicant(frame, ax, ay, blocked_ts, allowed_ts):
-    """看打勾鈕 (ax, ay) 那一列的聯盟標籤，回傳 ('blocked'|'allowed'|'unknown', 聯盟, 匹配度)。"""
+def _classify_applicant(frame, ax, ay, blocked, allowed):
+    """看打勾鈕 (ax, ay) 那一列的聯盟，回傳 ('blocked'|'allowed'|'unknown', 聯盟, 判斷依據說明)。
+
+    blocked／allowed 是 _load_alliance_list 的名單。先用 OCR 讀代號比對名單，
+    讀不出來或不在名單才用標籤圖比對（兩種任一認出名單內的聯盟就算）。
+    """
+    lines = _OCR.read(_name_line(frame, ax, ay)) if MINISTER_OCR_ENABLED else None
+    found, code = _ocr_alliance(lines, blocked['names'], allowed['names'])
+    if found is not None:
+        return found[0], found[1], f"OCR 讀到 [{code}]"
     # 只看標籤那一塊：標籤靠左對齊，左緣固定在打勾鈕左側約 266px，正常寬約 71px
     # （名字太長整行縮小時更窄），上下在打勾鈕中心上方約 4～21px。
     # 以打勾鈕為基準，視窗整個偏移時會一起移動；前後再多留約 15～25px 誤差。
     tag_band = frame[max(0, ay - 45):ay + 10, max(0, ax - 295):max(0, ax - 170)]
-    for kind, templates in (('blocked', blocked_ts), ('allowed', allowed_ts)):
+    for kind, templates in (('blocked', blocked['templates']), ('allowed', allowed['templates'])):
         for t in templates:
             value, _, _ = _match(tag_band, t)
             if value >= THRESHOLD:
-                return kind, Path(t['name']).stem, value
-    return 'unknown', None, None
+                return kind, Path(t['name']).stem, f"標籤圖匹配度 {value:.2f}"
+    if lines is None:
+        return 'unknown', None, '標籤圖也比對不到'
+    return 'unknown', None, f"OCR 讀到 [{code}]" if code else 'OCR 讀不出聯盟代號'
 
 
-def _read_applicant(sct, row_t, blocked_ts, allowed_ts):
+def _read_applicant(sct, row_t, blocked, allowed):
     """確認一列申請者：每 MINISTER_TAG_CONFIRM_INTERVAL 秒看一次，連續
     MINISTER_TAG_CONFIRM_COUNT 次打勾鈕位置與聯盟判斷都相同才採用（防公告遮擋）。
 
-    回傳 (frame, (ax, ay), (類別, 聯盟, 匹配度))；這一列沒有申請者回傳 None；
+    回傳 (frame, (ax, ay), (類別, 聯盟, 判斷依據))；這一列沒有申請者回傳 None；
     一直無法連續一致回傳 'unstable'。
     """
     # 列表剛打開或剛刪掉一列時會滑動，停穩才判斷，避免看 A 的聯盟、按到 B 的鈕
@@ -960,7 +1171,7 @@ def _read_applicant(sct, row_t, blocked_ts, allowed_ts):
             streak = []
             continue
         center = (loc[0] + variant['w'] // 2, loc[1] + variant['h'] // 2)
-        result = _classify_applicant(frame, *center, blocked_ts, allowed_ts)
+        result = _classify_applicant(frame, *center, blocked, allowed)
         if streak:
             _, last_center, last_result = streak[-1]
             if (result[:2] != last_result[:2] or abs(center[0] - last_center[0]) > 2
@@ -972,7 +1183,7 @@ def _read_applicant(sct, row_t, blocked_ts, allowed_ts):
     return 'unstable'
 
 
-def _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, allowed_ts, reject_all=False):
+def _review_applications(sct, approve_t, reject_t, confirm_t, blocked, allowed, reject_all=False):
     """官員申請視窗：依 MINISTER_REVIEW_MODE 逐一打勾／打叉。處理完的人會從列表
     消失、下一位遞補上來，所以一直判斷同一列，直到那一列沒有打勾鈕（列表清空）。
 
@@ -991,25 +1202,25 @@ def _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, allowe
         roi = approve_t['roi']
         row_t = approve_t if not skipped or roi is None else dict(
             approve_t, roi=dict(roi, top=roi['top'] + skipped * MINISTER_ROW_PITCH))
-        row = _read_applicant(sct, row_t, blocked_ts, allowed_ts)
+        row = _read_applicant(sct, row_t, blocked, allowed)
         if row is None:
             break
         if row == 'unstable':
             print(f"⚠️ 第 {skipped + 1} 列申請者連續判斷結果不一致（可能被公告遮擋），停止審核這個職位")
             break
-        frame, (ax, ay), (kind, alliance, value) = row
+        frame, (ax, ay), (kind, alliance, detail) = row
         if reject_all:
             decision, reason = 'reject', '應徵副總統（一律拒絕）'
         elif kind == 'blocked':
-            decision, reason = 'reject', f"屬於拒絕聯盟 {alliance}（匹配度: {value:.2f}）"
+            decision, reason = 'reject', f"屬於拒絕聯盟 {alliance}（{detail}）"
         elif kind == 'allowed':
-            decision, reason = 'approve', f"屬於放行聯盟 {alliance}（匹配度: {value:.2f}）"
+            decision, reason = 'approve', f"屬於放行聯盟 {alliance}（{detail}）"
         elif MINISTER_REVIEW_MODE == 'blacklist':
-            decision, reason = 'approve', '不在拒絕名單'
+            decision, reason = 'approve', f'不在拒絕名單（{detail}）'
         elif MINISTER_REVIEW_MODE == 'whitelist':
-            decision, reason = 'reject', '不在放行名單'
+            decision, reason = 'reject', f'不在放行名單（{detail}）'
         else:
-            decision, reason = 'skip', '不在黑白名單內'
+            decision, reason = 'skip', f'不在黑白名單內（{detail}）'
         if decision == 'skip':
             print(f"⏭️ 申請者{reason}，不處理（列位置 y={top + ay}）")
             skipped += 1
@@ -1037,7 +1248,7 @@ def _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, allowe
 
 
 def _run_minister_review_sequence(sct, avatar_t, server_t, badge_t, list_t, approve_t, reject_t, confirm_t,
-                                  blocked_ts, allowed_ts):
+                                  blocked, allowed):
     """審核部長序列：頭像 → #1194 → 逐一處理左上角有驚嘆號的部長 → 每秒一下 ESC 回主畫面。
 
     depth 記錄目前開了幾層畫面，中途失敗時按對應次數的 ESC 退回主畫面；
@@ -1089,7 +1300,7 @@ def _run_minister_review_sequence(sct, avatar_t, server_t, badge_t, list_t, appr
             _abort(f"{MINISTER_STEP_TIMEOUT:.0f} 秒內未偵測到 {list_t['name']}")
             return
         depth = 4
-        _review_applications(sct, approve_t, reject_t, confirm_t, blocked_ts, allowed_ts,
+        _review_applications(sct, approve_t, reject_t, confirm_t, blocked, allowed,
                              reject_all=vice_president)
         positions += 1
         # 退回部長總覽，再找下一個有驚嘆號的職位
@@ -1238,8 +1449,7 @@ def solve_screen_detection():
     # 載入審核部長序列圖片；模式需要的名單一張都沒有時停用
     # （黑名單空了會全部打勾、白名單空了會全部打叉）
     minister_ts = [None] * 7
-    minister_blocked_ts = []
-    minister_allowed_ts = []
+    minister_blocked = minister_allowed = {'names': [], 'templates': []}
     minister_badge_t = None
     minister_problem = None
     if ENABLE_MINISTER_REVIEW_SEQUENCE:
@@ -1248,21 +1458,22 @@ def solve_screen_detection():
             MINISTER_AVATAR_IMAGE, MINISTER_SERVER_IMAGE, MINISTER_BADGE_IMAGE, MINISTER_LIST_IMAGE,
             MINISTER_APPROVE_IMAGE, MINISTER_REJECT_IMAGE, MINISTER_CONFIRM_IMAGE,
         )]
-        minister_blocked_ts = _load_alliance_tags('blocked')
-        minister_allowed_ts = _load_alliance_tags('allowed')
+        minister_blocked = _load_alliance_list('blocked')
+        minister_allowed = _load_alliance_list('allowed')
+        _OCR.reset()
         if MINISTER_REVIEW_MODE not in MINISTER_REVIEW_MODES:
             minister_problem = f"未知的審核模式 {MINISTER_REVIEW_MODE!r}"
         elif minister_badge_t is None or any(t is None for t in minister_ts):
             minister_problem = "必要圖片不齊全"
-        elif MINISTER_REVIEW_MODE != 'whitelist' and not minister_blocked_ts:
-            minister_problem = "黑名單沒有任何聯盟（未勾選或沒有標籤圖）"
-        elif MINISTER_REVIEW_MODE != 'blacklist' and not minister_allowed_ts:
-            minister_problem = "白名單沒有任何聯盟（未勾選或沒有標籤圖）"
+        elif MINISTER_REVIEW_MODE != 'whitelist' and not minister_blocked['names']:
+            minister_problem = "黑名單沒有任何聯盟"
+        elif MINISTER_REVIEW_MODE != 'blacklist' and not minister_allowed['names']:
+            minister_problem = "白名單沒有任何聯盟"
     minister_ready = ENABLE_MINISTER_REVIEW_SEQUENCE and minister_problem is None
 
     print(f"--- 獨立冷卻模式啟動 ---")
     print(f"每張圖片獨立冷卻: {INDIVIDUAL_COOLDOWN} 秒")
-    print(f"模板縮放倍率: {', '.join(f'{scale * 100:.0f}%' for scale in TEMPLATE_SCALES)}")
+    print(f"模板縮放倍率: {min(TEMPLATE_SCALES) * 100:.0f}%～{max(TEMPLATE_SCALES) * 100:.0f}%（共 {len(TEMPLATE_SCALES)} 種）")
     if TARGET_IMAGES:
         if templates:
             print(f"--- 普通偵測功能已啟用（{len(templates)}/{len(TARGET_IMAGES)} 張圖片載入）---")
@@ -1312,9 +1523,10 @@ def solve_screen_detection():
         mode_name = {'blacklist': '黑名單', 'whitelist': '白名單', 'both': '黑白名單'}[MINISTER_REVIEW_MODE]
         lists = []
         if MINISTER_REVIEW_MODE != 'whitelist':
-            lists.append('拒絕聯盟：' + '、'.join(Path(t['name']).stem for t in minister_blocked_ts))
+            lists.append('拒絕聯盟：' + '、'.join(minister_blocked['names']))
         if MINISTER_REVIEW_MODE != 'blacklist':
-            lists.append('放行聯盟：' + '、'.join(Path(t['name']).stem for t in minister_allowed_ts))
+            lists.append('放行聯盟：' + '、'.join(minister_allowed['names']))
+        lists.append('聯盟辨識：Windows OCR，讀不出來再用標籤圖' if MINISTER_OCR_ENABLED else '聯盟辨識：標籤圖')
         print(f"--- 審核部長序列功能已啟用（{mode_name}模式，頭像出現驚嘆號時執行，"
               f"冷卻 {MINISTER_REVIEW_COOLDOWN / 60:.0f} 分鐘；{'；'.join(lists)}）---")
     else:
@@ -1371,7 +1583,7 @@ def solve_screen_detection():
             if (minister_ready and current_time - last_minister_run >= MINISTER_REVIEW_COOLDOWN
                     and _match(frame, minister_badge_t)[0] >= THRESHOLD):
                 print("🔔 頭像出現驚嘆號，有部長申請")
-                _run_minister_review_sequence(sct, *minister_ts, minister_blocked_ts, minister_allowed_ts)
+                _run_minister_review_sequence(sct, *minister_ts, minister_blocked, minister_allowed)
                 last_minister_run = time.time()
                 continue
 

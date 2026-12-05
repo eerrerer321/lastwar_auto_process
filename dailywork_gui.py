@@ -1,4 +1,5 @@
 """DailyWork 的桌面操作介面，沿用原有偵測與序列。"""
+import base64
 import json
 import math
 import os
@@ -85,9 +86,26 @@ PARAMETERS = {
         ('width', '擷取範圍寬度（像素）', int, 1, None),
         ('height', '擷取範圍高度（像素）', int, 1, None),
     ),
+    '範圍': (),  # 圖片搜尋範圍，用滑鼠框選（見 ROI_IMAGES）
 }
 
 CLICK_MODES = (('center', '圖片中心'), ('fixed', '固定座標'))
+# 模板倍率：介面填下限與上限，每隔 SCALE_STEP 比對一次。每多一種倍率，每張圖就多比對一次，
+# 主迴圈跟著變慢（實測 3 種約 0.8 秒／輪、11 種約 1.9 秒、21 種約 4.1 秒），所以限制範圍。
+SCALE_STEP = 0.01
+SCALE_MAX_SPAN = 0.4
+# 「範圍」分頁可框選搜尋範圍的圖：主迴圈每輪都會比對，縮小範圍最能加速。（引擎變數名, 顯示名稱）
+ROI_IMAGES = (
+    ('HELP_IMAGE', '幫助盟友'),
+    ('HEAL_START_IMAGE', '分批治療'),
+    ('TAKEMYHEAL_IMAGE', '領取治療 一般'),
+    ('TAKEMYHEAL8LV_IMAGE', '領取治療 8 級'),
+    ('EXIT_GAME_IMAGE', '退出遊戲'),
+    ('RALLY_NOTIFY_IMAGE', '集結提醒'),
+    ('BASE_IMAGE', '基地'),
+)
+ROI_TEXT_WIDTH = 17        # 範圍欄位文字寬度（以數字 0 的寬度計）
+ROI_CAPTURE_DELAY_MS = 400  # 藏起中控台後等多久再截圖，讓遊戲畫面露出來
 MINISTER_MODES = (('blacklist', '黑名單'), ('whitelist', '白名單'), ('both', '黑白名單'))
 ALLIANCE_TEXT_WIDTH = 22  # 欄位文字寬度（以數字 0 的寬度計），固定寬度避免名單太長撐寬欄位
 # 聯盟名單：名單代號、顯示名稱、會用到這份名單的審核模式。
@@ -122,13 +140,24 @@ def parse_settings(values):
                 raise ValueError(f'{label}：請輸入有效{bounds}。') from None
             parsed[name] = value
     try:
-        scales = tuple(float(item.strip()) for item in values['TEMPLATE_SCALES'].split(','))
-        if not scales or any(not math.isfinite(v) or not 0.1 <= v <= 3 for v in scales):
+        low, high = float(values['TEMPLATE_SCALE_MIN']), float(values['TEMPLATE_SCALE_MAX'])
+        if not all(math.isfinite(v) and 0.1 <= v <= 3 for v in (low, high)) or low > high:
             raise ValueError()
     except ValueError:
-        raise ValueError('模板倍率：請用逗號分隔 0.1～3 的數字，例如 0.95, 1.0, 1.05。') from None
-    parsed['TEMPLATE_SCALES'] = scales
+        raise ValueError('模板倍率：下限與上限請填 0.1～3 的數字，且下限不能大於上限，例如 0.95 與 1.05。') from None
+    if high - low > SCALE_MAX_SPAN + 1e-9:
+        raise ValueError(f'模板倍率：上下限最多相差 {SCALE_MAX_SPAN}（每 1% 比對一次，範圍越大主迴圈越慢）。')
+    parsed['TEMPLATE_SCALES'] = scale_range(low, high)
     return parsed
+
+
+def scale_range(low, high):
+    """下限到上限每隔 SCALE_STEP 一個倍率（含上下限）。"""
+    count = int(round((high - low) / SCALE_STEP))
+    scales = [round(low + SCALE_STEP * i, 4) for i in range(count + 1)]
+    if scales[-1] < high - 1e-9:
+        scales.append(high)
+    return tuple(min(scale, high) for scale in scales)
 
 
 def load_saved_settings(path):
@@ -160,6 +189,14 @@ def _section(data, key):
 
 def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_roi(value):
+    """設定檔裡的搜尋範圍：{'top','left','width','height'} 都是整數，寬高大於 0。"""
+    keys = ('top', 'left', 'width', 'height')
+    return (isinstance(value, dict) and set(value) == set(keys)
+            and all(isinstance(value[k], int) and not isinstance(value[k], bool) for k in keys)
+            and value['width'] > 0 and value['height'] > 0)
 
 
 def _split_label(label):
@@ -459,6 +496,8 @@ class DailyWorkWindow:
         self.pages = {}
         self.alliance_panel = None
         self.alliance_buttons = {}
+        self.roi_buttons = {}
+        self.roi_selector = None
         root.title('LastWar 日常自動化')
         root.geometry('1000x760')
         root.minsize(980, 740)
@@ -477,6 +516,9 @@ class DailyWorkWindow:
             self.messages.put_nowait(f'{error}\n')
         self.alliance_choices = {name: kind for name, kind in _section(saved, 'minister_alliances').items()
                                  if kind in ('blocked', 'allowed', 'none')}
+        roi_names = dict(ROI_IMAGES)
+        self.rois = {name: roi for name, roi in _section(saved, 'image_rois').items()
+                     if name in roi_names and (roi is None or _is_roi(roi))}
 
         body = ttk.Frame(root, padding=(18, 12, 18, 10), style='App.TFrame')
         body.pack(fill='both', expand=True)
@@ -541,6 +583,137 @@ class DailyWorkWindow:
             self.inputs.append(widget)
         self.update_feature_count()
 
+    # -------------------------------------------------------- 搜尋範圍 --
+    def add_roi_picker(self, page, name, label):
+        cell = self.field_cell(page, f'{label}（點欄位框選）')
+        row = ttk.Frame(cell, style='Surface.TFrame')
+        row.pack(fill='x')
+        button = ttk.Button(row, style='Pick.TButton', width=ROI_TEXT_WIDTH, command=lambda: self.pick_roi(name))
+        button.pack(side='left', fill='x', expand=True)
+        # 清除＝改回搜尋整個畫面（連程式內建的範圍也取消）
+        whole = ttk.Button(row, text='清除', style='Ghost.TButton', width=4, command=lambda: self.set_roi(name, None))
+        whole.pack(side='left', padx=(6, 0))
+        self.roi_buttons[name] = button
+        self.inputs += [button, whole]
+        return cell
+
+    def current_roi(self, name):
+        """介面框過就用框的（None 是全畫面），否則用程式內建的 IMAGE_ROIS。"""
+        if name in self.rois:
+            return self.rois[name]
+        return self.engine.IMAGE_ROIS.get(getattr(self.engine, name))
+
+    def set_roi(self, name, roi):
+        self.rois[name] = roi
+        self.refresh_rois()
+
+    def refresh_rois(self):
+        for name, button in self.roi_buttons.items():
+            roi = self.current_roi(name)
+            button.configure(text='全畫面' if roi is None else
+                             f"{roi['left']},{roi['top']}  {roi['width']}×{roi['height']}")
+
+    def capture_region(self):
+        """框選畫面要截的範圍：用「畫面」分頁目前填的值，填錯就用程式目前的設定。"""
+        try:
+            region = {key: int(self.values[key].get()) for key in ('left', 'top', 'width', 'height')}
+            if region['width'] > 0 and region['height'] > 0:
+                return region
+        except ValueError:
+            pass
+        return dict(self.engine.MONITOR_REGION)
+
+    def pick_roi(self, name):
+        """先把中控台藏起來截一張遊戲畫面，再全螢幕顯示讓使用者拖曳框選。"""
+        self.close_alliances()
+        region = self.capture_region()
+        self.root.withdraw()
+        self.root.update()
+        self.root.after(ROI_CAPTURE_DELAY_MS)
+        try:
+            with self.engine.mss.mss() as sct:
+                frame = self.engine.cv2.cvtColor(self.engine.np.array(sct.grab(region)), self.engine.cv2.COLOR_BGRA2BGR)
+        except Exception as error:
+            self.root.deiconify()
+            messagebox.showerror('無法截圖', f'截取畫面失敗：{error}', parent=self.root)
+            return
+        self.open_roi_selector(name, frame, region)
+
+    def open_roi_selector(self, name, frame, region):
+        cv2, np = self.engine.cv2, self.engine.np
+        label = dict(ROI_IMAGES)[name]
+        path = getattr(self.engine, name)
+        template = self.engine._load_template(path)
+        min_w = max(v['w'] for v in template['variants']) if template else 1
+        min_h = max(v['h'] for v in template['variants']) if template else 1
+        # 畫面稍微調暗，框線比較清楚；目前偵測得到的位置用綠框標出來
+        shown = (frame * 0.75).astype(np.uint8)
+        top = tk.Toplevel(self.root)
+        top.overrideredirect(True)
+        top.attributes('-topmost', True)
+        top.geometry(f"{region['width']}x{region['height']}+{region['left']}+{region['top']}")
+        canvas = tk.Canvas(top, width=region['width'], height=region['height'], highlightthickness=0,
+                           cursor='crosshair', bg='black')
+        canvas.pack()
+        encoded = base64.b64encode(cv2.imencode('.png', shown)[1].tobytes())
+        top.photo = tk.PhotoImage(master=top, data=encoded)
+        canvas.create_image(0, 0, image=top.photo, anchor='nw')
+        current = self.current_roi(name)
+        if current is not None:
+            x, y = current['left'] - region['left'], current['top'] - region['top']
+            canvas.create_rectangle(x, y, x + current['width'], y + current['height'],
+                                    outline='#5B9BFF', width=2, dash=(6, 4))
+        if template is not None:
+            value, loc, variant = self.engine._match(frame, dict(template, roi=None))
+            if value >= self.engine.THRESHOLD:
+                canvas.create_rectangle(loc[0], loc[1], loc[0] + variant['w'], loc[1] + variant['h'],
+                                        outline=C['ok'], width=3)
+        tip = (f'拖曳框出「{label}」可能出現的範圍（建議比圖示大一圈，容納視窗偏移）\n'
+               f'綠框＝目前偵測到的位置　藍虛線＝目前範圍　Esc 或右鍵取消')
+        canvas.create_rectangle(0, 0, region['width'], 70, fill='#000000', stipple='gray50', outline='')
+        message = canvas.create_text(region['width'] // 2, 35, text=tip, fill='#FFFFFF', font=_font(20),
+                                     justify='center')
+        state = {'start': None, 'box': None}
+
+        def close():
+            top.destroy()
+            self.roi_selector = None
+            self.root.deiconify()
+
+        def press(event):
+            state['start'] = (event.x, event.y)
+            if state['box'] is not None:
+                canvas.delete(state['box'])
+            state['box'] = canvas.create_rectangle(event.x, event.y, event.x, event.y, outline=C['accent'], width=3)
+
+        def drag(event):
+            if state['start'] is not None:
+                canvas.coords(state['box'], *state['start'], event.x, event.y)
+
+        def release(event):
+            if state['start'] is None:
+                return
+            (x0, y0), (x1, y1) = state['start'], (event.x, event.y)
+            state['start'] = None
+            left, right = sorted((max(0, x0), min(region['width'], x1)))
+            upper, lower = sorted((max(0, y0), min(region['height'], y1)))
+            if right - left < min_w or lower - upper < min_h:
+                canvas.itemconfigure(message, fill='#FF8A80',
+                                     text=f'範圍太小：至少要 {min_w}×{min_h}（圖示本身的大小），請重新拖曳\nEsc 或右鍵取消')
+                return
+            self.set_roi(name, {'top': region['top'] + upper, 'left': region['left'] + left,
+                                'width': right - left, 'height': lower - upper})
+            close()
+
+        canvas.bind('<ButtonPress-1>', press)
+        canvas.bind('<B1-Motion>', drag)
+        canvas.bind('<ButtonRelease-1>', release)
+        canvas.bind('<Button-3>', lambda _event: close())
+        top.bind('<Escape>', lambda _event: close())
+        top.focus_force()
+        self.roi_selector = top
+        return top
+
     def build_parameters(self, parent, saved, saved_click_mode, saved_minister_mode):
         card = ttk.Frame(parent, style='Card.TFrame', padding=(16, 12, 16, 2))
         card.grid(row=0, column=0, sticky='ew')
@@ -567,7 +740,7 @@ class DailyWorkWindow:
                 scales = saved.get('TEMPLATE_SCALES')
                 if not (isinstance(scales, list) and scales and all(_is_number(v) for v in scales)):
                     scales = self.engine.TEMPLATE_SCALES
-                cells.append(self.add_entry(page, 'TEMPLATE_SCALES', '模板倍率（逗號分隔）', ', '.join(map(str, scales))))
+                cells.append(self.add_scale_range(page, min(scales), max(scales)))
                 cell, self.click_mode = self.add_segment(page, '一般圖片點擊位置', CLICK_MODES,
                                                          saved_click_mode, self.engine.CLICK_MODE)
                 cells.append(cell)
@@ -580,13 +753,16 @@ class DailyWorkWindow:
                 # 點選單以外的地方或按 Esc 就收起來
                 self.root.bind('<Button-1>', self.click_outside_alliances, add='+')
                 self.root.bind('<Escape>', lambda _event: self.close_alliances(), add='+')
+            if title == '範圍':
+                cells += [self.add_roi_picker(page, name, label) for name, label in ROI_IMAGES]
+                self.refresh_rois()
             for index, cell in enumerate(cells):
                 cell.grid(row=index // 2, column=index % 2, sticky='ew', pady=(0, 8),
                           padx=(0, 8) if index % 2 == 0 else (8, 0))
             if title == '畫面':
                 note = ttk.Frame(page, style='NoteBox.TFrame', padding=(12, 7))
                 note.grid(row=len(cells), column=0, columnspan=2, sticky='ew', pady=(0, 8))
-                ttk.Label(note, text='ⓘ  既有圖片搜尋區域仍使用螢幕絕對座標；\n     遊戲位置改變時，需另行量測 ROI。',
+                ttk.Label(note, text='ⓘ  圖片搜尋範圍使用螢幕絕對座標；\n     遊戲位置改變時，到「範圍」分頁重新框選。',
                           style='Note.TLabel').pack(anchor='w')
         self.show_page()
 
@@ -606,6 +782,21 @@ class DailyWorkWindow:
         widget = ttk.Entry(cell, textvariable=variable, style='Field.TEntry', font=_font(20), width=6)
         widget.pack(fill='x')
         self.inputs.append(widget)
+        return cell
+
+    def add_scale_range(self, page, low, high):
+        """模板倍率：同一格放下限、上限兩個輸入框（每隔 1% 比對一次）。"""
+        cell = self.field_cell(page, '模板倍率（下限～上限，每 1%）')
+        row = ttk.Frame(cell, style='Surface.TFrame')
+        row.pack(fill='x')
+        for index, (name, value) in enumerate((('TEMPLATE_SCALE_MIN', low), ('TEMPLATE_SCALE_MAX', high))):
+            if index:
+                ttk.Label(row, text='～', style='FieldName.TLabel').pack(side='left', padx=6)
+            variable = tk.StringVar(self.root, value=str(value))
+            self.values[name] = variable
+            widget = ttk.Entry(row, textvariable=variable, style='Field.TEntry', font=_font(20), width=4)
+            widget.pack(side='left', fill='x', expand=True)
+            self.inputs.append(widget)
         return cell
 
     def add_segment(self, page, label, options, saved, default):
@@ -631,9 +822,11 @@ class DailyWorkWindow:
         return cell
 
     def refresh_alliances(self):
-        """重新掃描標籤圖並更新欄位文字；沒勾選過的聯盟依圖片所在資料夾決定名單。"""
-        self.alliances = {name: self.alliance_choices.get(name, default)
-                          for name, (_path, default) in self.engine.list_alliance_tags().items()}
+        """重新掃描標籤圖並更新欄位文字：聯盟包含標籤圖與打字新增的代號；
+        沒勾選過的聯盟依圖片所在資料夾決定名單。"""
+        tags = self.engine.list_alliance_tags()
+        self.alliances = {name: self.alliance_choices.get(name, tags[name][1] if name in tags else 'none')
+                          for name in sorted(set(tags) | set(self.alliance_choices), key=str.lower)}
         for kind, button in self.alliance_buttons.items():
             names = self.alliances_in(kind)
             text = f"▾  {len(names)} 個：{'、'.join(names)}" if names else '▾  未勾選'
@@ -652,6 +845,26 @@ class DailyWorkWindow:
         """一個聯盟只會在一份名單：勾選就移到 kind，取消勾選則兩份都不放。"""
         self.alliance_choices[name] = kind if selected else 'none'
         self.refresh_alliances()
+
+    def add_alliance(self, kind, code):
+        """打字新增聯盟代號到 kind 名單；格式不對或和既有聯盟 OCR 分不出來時丟 ValueError。"""
+        code = code.strip().strip('[]').strip()
+        if not self.engine.is_alliance_code(code):
+            raise ValueError('聯盟代號要是 3～4 碼英文或數字，例如 Yan8。')
+        key = self.engine.normalize_alliance(code)
+        for name in self.alliances:
+            if name != code and self.engine.normalize_alliance(name) == key:
+                raise ValueError(f'{code} 和已有的 {name} 太像（OCR 視為同一個），請直接勾選 {name}。')
+        self.choose_alliance(code, kind, True)
+
+    def submit_alliance(self, kind, variable):
+        try:
+            self.add_alliance(kind, variable.get())
+        except ValueError as error:
+            messagebox.showerror('無法新增聯盟', str(error), parent=self.root)
+            return
+        self.close_alliances()
+        self.toggle_alliances(kind)  # 重開選單，顯示新加入的聯盟
 
     def toggle_alliances(self, kind):
         opened = self.alliance_panel.kind if self.alliance_panel is not None else None
@@ -672,6 +885,18 @@ class DailyWorkWindow:
             ttk.Checkbutton(panel, text=name, variable=variable, style='Pick.Switch.TCheckbutton',
                             command=lambda n=name, v=variable: self.choose_alliance(n, kind, v.get())
                             ).grid(row=1 + index // 3, column=index % 3, sticky='ew')
+        # 打字新增：沒有標籤圖的聯盟只靠 OCR 辨識
+        adder = tk.Frame(panel, bg=C['card'])
+        adder.grid(row=2 + len(self.alliances) // 3, column=0, columnspan=3, sticky='ew', padx=12, pady=(8, 0))
+        ttk.Label(adder, text='新增代號', style='FieldName.TLabel').pack(side='left')
+        code = tk.StringVar(self.root)
+        entry = ttk.Entry(adder, textvariable=code, style='Field.TEntry', font=_font(19), width=8)
+        entry.pack(side='left', padx=8)
+        entry.bind('<Return>', lambda _event: self.submit_alliance(kind, code))
+        ttk.Button(adder, text=f'加入{label}', style='Ghost.TButton',
+                   command=lambda: self.submit_alliance(kind, code)).pack(side='left')
+        ttk.Label(adder, text='3～4 碼英數，靠 OCR 辨識', style='Hint.TLabel').pack(side='right')
+        panel.code_entry = entry
         # 疊在紀錄區上方，不撐高分頁；貼齊欄位下緣、與整個分頁同寬。
         panel.place(x=page.winfo_rootx() - self.root.winfo_rootx(), width=page.winfo_width(),
                     y=button.winfo_rooty() - self.root.winfo_rooty() + button.winfo_height() + 4)
@@ -748,6 +973,7 @@ class DailyWorkWindow:
             'click_mode': self.selected_click_mode(),
             'minister_mode': self.selected_minister_mode(),
             'minister_alliances': self.alliances,
+            'image_rois': self.rois,
         }
         try:
             write_saved_settings(SETTINGS_PATH, data)
@@ -782,6 +1008,7 @@ class DailyWorkWindow:
         self.engine.CLICK_MODE = self.selected_click_mode()
         self.engine.MINISTER_REVIEW_MODE = self.selected_minister_mode()
         self.engine.MINISTER_ALLIANCE_CHOICES = dict(self.alliances)
+        self.engine.CUSTOM_IMAGE_ROIS = {getattr(self.engine, name): roi for name, roi in self.rois.items()}
         self.engine.TARGET_IMAGES = [
             getattr(self.engine, image) for flag, image in (
                 ('ENABLE_TAKEMYHEAL_DETECTION', 'TAKEMYHEAL_IMAGE'),

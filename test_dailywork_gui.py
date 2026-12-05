@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import DailyWork as engine
-from dailywork_gui import DailyWorkWindow, PARAMETERS, parse_settings
+from dailywork_gui import DailyWorkWindow, PARAMETERS, parse_settings, scale_range
 
 
 def default_values():
@@ -17,7 +17,8 @@ def default_values():
         name: str(engine.MONITOR_REGION[name] if group == '畫面' else getattr(engine, name))
         for group, fields in PARAMETERS.items() for name, *_ in fields
     }
-    values['TEMPLATE_SCALES'] = ', '.join(map(str, engine.TEMPLATE_SCALES))
+    values['TEMPLATE_SCALE_MIN'] = str(min(engine.TEMPLATE_SCALES))
+    values['TEMPLATE_SCALE_MAX'] = str(max(engine.TEMPLATE_SCALES))
     return values
 
 
@@ -34,13 +35,25 @@ class SettingsTests(unittest.TestCase):
             ('THRESHOLD', 'nan'), ('THRESHOLD', '1.1'),
             ('RALLY_ENTRY_DELAY', '-1'), ('width', '0'),
             ('BASE_MISSING_LIMIT', '1.5'), ('HUNT_SCROLL_STEPS', 'inf'),
-            ('TEMPLATE_SCALES', ''), ('TEMPLATE_SCALES', '1, nan'),
+            ('TEMPLATE_SCALE_MIN', ''), ('TEMPLATE_SCALE_MAX', 'nan'),
+            ('TEMPLATE_SCALE_MIN', '1.1'),   # 下限大於上限
+            ('TEMPLATE_SCALE_MIN', '0.5'),   # 相差超過 0.4，主迴圈會太慢
         ):
             with self.subTest(name=name, value=value):
                 values = default_values()
                 values[name] = value
                 with self.assertRaises(ValueError):
                     parse_settings(values)
+
+
+    def test_scale_range_steps_every_percent(self):
+        values = default_values()
+        values['TEMPLATE_SCALE_MIN'], values['TEMPLATE_SCALE_MAX'] = '0.95', '1.05'
+        scales = parse_settings(values)['TEMPLATE_SCALES']
+        self.assertEqual(len(scales), 11)
+        self.assertEqual((scales[0], scales[5], scales[-1]), (0.95, 1.0, 1.05))
+        self.assertEqual(scale_range(1.0, 1.0), (1.0,))
+        self.assertEqual(scale_range(0.9, 0.925), (0.9, 0.91, 0.92, 0.925))  # 上限不在整數 % 上也會比對到
 
 
 class StopTests(unittest.TestCase):
@@ -64,6 +77,39 @@ class StopTests(unittest.TestCase):
                 patch.object(engine, '_sleep') as sleep:
             self.assertTrue(engine._detect_and_click_within(None, {'name': 'test'}, 1))
             sleep.assert_called_once_with(0.37)
+
+
+class AllianceOcrTests(unittest.TestCase):
+    def test_codes_are_parsed_from_misread_brackets(self):
+        # 實測的 OCR 結果：右括號被讀成 1、l、I、J，左括號被讀成「(」
+        for text, code in (('[ZMbY1 Nooufll', 'ZMbY'), ('[Yan8J', 'Yan8'), ('(OppAl Nilsmori', 'OppA'),
+                           ('[NZMI S mid', 'NZM'), ('[NEX4] TEHHIJAU', 'NEX4')):
+            with self.subTest(text=text):
+                self.assertEqual(engine._ocr_alliance_codes([text])[0], code)
+        self.assertEqual(engine._ocr_alliance_codes(['ZMbY1 Nooufll']), [])  # 沒讀到左括號不採用
+        self.assertEqual(engine._ocr_alliance_codes([]), [])
+
+    def test_matching_tolerates_confusable_characters_only_exactly(self):
+        blocked, allowed = ['BTFC'], ['Yan8', 'Clwn', 'ABC1']
+        self.assertEqual(engine._ocr_alliance(['[Yang] x'], blocked, allowed)[0], ('allowed', 'Yan8'))
+        self.assertEqual(engine._ocr_alliance(['[CIwnl x'], blocked, allowed)[0], ('allowed', 'Clwn'))
+        self.assertEqual(engine._ocr_alliance(['[BTFC1 x'], blocked, allowed)[0], ('blocked', 'BTFC'))
+        self.assertEqual(engine._ocr_alliance(['[ABC11 x'], blocked, allowed)[0], ('allowed', 'ABC1'))
+        self.assertEqual(engine._ocr_alliance(['[Yan x'], blocked, allowed)[0], None)  # 不能只是包含在內
+        self.assertEqual(engine._ocr_alliance(['[flp91 Kunal'], blocked, allowed), (None, 'flp9'))
+        self.assertEqual(engine._ocr_alliance(None, blocked, allowed), (None, None))
+
+    def test_ocr_result_decides_before_tag_images(self):
+        frame = engine.np.zeros((1080, 1920, 3), engine.np.uint8)
+        blocked = {'names': ['BTFC'], 'templates': []}
+        allowed = {'names': ['Abcd'], 'templates': []}  # 只有打字輸入、沒有標籤圖
+        with patch.object(engine._OCR, 'read', return_value=['[Abcd1 Someone']):
+            self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2], ('allowed', 'Abcd'))
+        with patch.object(engine._OCR, 'read', return_value=['[Wxyz1 Someone']):
+            self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed),
+                             ('unknown', None, 'OCR 讀到 [Wxyz]'))
+        with patch.object(engine._OCR, 'read', return_value=None):  # OCR 不能用時改看標籤圖
+            self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2], ('unknown', None))
 
 
 class WindowTests(unittest.TestCase):
@@ -156,7 +202,8 @@ class WindowTests(unittest.TestCase):
         self.window.features['ENABLE_HELP_DETECTION'].set(False)
         self.window.values['RALLY_ENTRY_DELAY'].set('2.5')
         self.window.values['left'].set('-1920')
-        self.window.values['TEMPLATE_SCALES'].set('0.9, 1.1')
+        self.window.values['TEMPLATE_SCALE_MIN'].set('0.9')
+        self.window.values['TEMPLATE_SCALE_MAX'].set('1.1')
         self.window.click_mode.set('固定座標')
         self.window.minister_mode.set('黑白名單')
         self.window.save()
@@ -167,7 +214,8 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(self.window.features['ENABLE_HELP_DETECTION'].get())
         self.assertEqual(self.window.values['RALLY_ENTRY_DELAY'].get(), '2.5')
         self.assertEqual(self.window.values['left'].get(), '-1920')
-        self.assertEqual(self.window.values['TEMPLATE_SCALES'].get(), '0.9, 1.1')
+        self.assertEqual(self.window.values['TEMPLATE_SCALE_MIN'].get(), '0.9')
+        self.assertEqual(self.window.values['TEMPLATE_SCALE_MAX'].get(), '1.1')
         self.assertEqual(self.window.click_mode.get(), '固定座標')
         self.assertEqual(self.window.minister_mode.get(), '黑白名單')
         self.assertIn('已載入', self.window.notice.cget('text'))
@@ -205,6 +253,72 @@ class WindowTests(unittest.TestCase):
         loaded = {kind: {Path(t['name']).stem for t in engine._load_alliance_tags(kind)} for kind in ('blocked', 'allowed')}
         self.assertIn(name, loaded['blocked'])
         self.assertNotIn(name, loaded['allowed'])
+
+    def test_typed_alliance_code_is_added_saved_and_applied(self):
+        self.window.page.set('部長')
+        self.window.show_page()
+        self.root.update()
+        self.window.alliance_buttons['allowed'].invoke()
+        self.root.update()
+        entry = self.window.alliance_panel.code_entry
+        entry.insert(0, ' [Qw3r] ')
+        entry.focus_force()
+        self.root.update()
+        entry.event_generate('<Return>')
+        self.assertEqual(self.window.alliances['Qw3r'], 'allowed')
+        self.assertIsNotNone(self.window.alliance_panel)  # 新增後選單重開，顯示新的聯盟
+        boxes = [w.cget('text') for w in self.window.alliance_panel.winfo_children() if w.winfo_class() == 'TCheckbutton']
+        self.assertIn('Qw3r', boxes)
+        for code in ('ab', 'Yan8!', 'YanB', 'yan8'):  # 格式不對、和 Yan8 太像（OCR 分不出來）
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                self.window.add_alliance('allowed', code)
+        self.window.save()
+        self.reopen()
+        self.assertEqual(self.window.alliances['Qw3r'], 'allowed')
+        with patch.object(engine, 'solve_screen_detection'):
+            self.window.start()
+            self.pump_until(lambda: self.window.worker is None)
+        self.assertIn('Qw3r', engine.alliance_names('allowed'))
+        self.assertNotIn('Qw3r', engine.alliance_names('blocked'))
+
+    def drag(self, canvas, start, end):
+        canvas.event_generate('<ButtonPress-1>', x=start[0], y=start[1])
+        canvas.event_generate('<B1-Motion>', x=end[0], y=end[1])
+        canvas.event_generate('<ButtonRelease-1>', x=end[0], y=end[1])
+        self.root.update()
+
+    def test_search_region_is_framed_by_mouse_saved_and_applied(self):
+        frame = engine.np.zeros((1080, 1920, 3), engine.np.uint8)
+        region = {'left': 0, 'top': 0, 'width': 1920, 'height': 1080}
+        self.root.withdraw()  # pick_roi 會先藏起中控台再截圖
+        selector = self.window.open_roi_selector('HELP_IMAGE', frame, region)
+        self.root.update()
+        canvas = selector.winfo_children()[0]
+        self.drag(canvas, (500, 300), (505, 303))  # 比圖示還小：擋下，選取畫面還開著
+        self.assertNotIn('HELP_IMAGE', self.window.rois)
+        self.assertIsNotNone(self.window.roi_selector)
+        self.drag(canvas, (900, 700), (600, 400))  # 往左上拖也可以
+        roi = {'top': 400, 'left': 600, 'width': 300, 'height': 300}
+        self.assertEqual(self.window.rois['HELP_IMAGE'], roi)
+        self.assertIsNone(self.window.roi_selector)
+        self.assertEqual(self.root.state(), 'normal')
+        self.assertIn('600,400  300×300', self.window.roi_buttons['HELP_IMAGE'].cget('text'))
+        # Esc 取消不會改動
+        selector = self.window.open_roi_selector('HEAL_START_IMAGE', frame, region)
+        selector.event_generate('<Escape>')
+        self.root.update()
+        self.assertNotIn('HEAL_START_IMAGE', self.window.rois)
+        self.window.set_roi('BASE_IMAGE', None)  # 「全畫面」連程式內建的範圍也取消
+        self.window.save()
+        self.reopen()
+        self.assertEqual(self.window.rois, {'HELP_IMAGE': roi, 'BASE_IMAGE': None})
+        with patch.object(engine, 'solve_screen_detection'):
+            self.window.start()
+            self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(engine._load_template(engine.HELP_IMAGE)['roi'], roi)
+        self.assertIsNone(engine._load_template(engine.BASE_IMAGE)['roi'])
+        self.assertEqual(engine._load_template(engine.RALLY_NOTIFY_IMAGE)['roi'],
+                         engine.IMAGE_ROIS[engine.RALLY_NOTIFY_IMAGE])  # 沒框過的維持內建
 
     def test_alliance_added_after_saving_uses_its_folder(self):
         self.window.save()
@@ -244,14 +358,18 @@ class WindowTests(unittest.TestCase):
             'click_mode': 'nowhere',
             'minister_mode': 'nowhere',
             'minister_alliances': {'NEX4': ['blocked'], 'BTFC': 3},
+            'image_rois': {'HELP_IMAGE': {'top': 1}, 'NOPE_IMAGE': None, 'BASE_IMAGE': None,
+                           'EXIT_GAME_IMAGE': {'top': 0, 'left': 0, 'width': 0, 'height': 5}},
         }), encoding='utf-8')
         self.reopen()
+        self.assertEqual(self.window.rois, {'BASE_IMAGE': None})
         self.assertEqual(self.window.selected_minister_mode(), engine.MINISTER_REVIEW_MODE)
         self.assertEqual(self.window.alliance_choices, {})
         self.assertEqual(self.window.features['ENABLE_HELP_DETECTION'].get(), engine.ENABLE_HELP_DETECTION)
         self.assertEqual(self.window.values['THRESHOLD'].get(), str(engine.THRESHOLD))
         self.assertEqual(self.window.values['RALLY_ENTRY_DELAY'].get(), '1.5')
-        self.assertEqual(self.window.values['TEMPLATE_SCALES'].get(), ', '.join(map(str, engine.TEMPLATE_SCALES)))
+        self.assertEqual(self.window.values['TEMPLATE_SCALE_MIN'].get(), str(min(engine.TEMPLATE_SCALES)))
+        self.assertEqual(self.window.values['TEMPLATE_SCALE_MAX'].get(), str(max(engine.TEMPLATE_SCALES)))
 
     def test_worker_error_restores_window_and_reports_failure(self):
         with patch.object(engine, 'solve_screen_detection', side_effect=RuntimeError('測試錯誤')), \
