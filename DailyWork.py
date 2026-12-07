@@ -1,5 +1,6 @@
 import atexit
 import base64
+import difflib
 import queue
 import re
 import subprocess
@@ -209,6 +210,12 @@ MINISTER_ALLOWED_ALLIANCE_DIR = _icon_path('審核部長序列', '放行聯盟')
 # 各聯盟要放哪份名單（介面「部長」分頁勾選）：{聯盟: 'blocked'|'allowed'|'none'}，
 # 'none' 是兩份都不放；沒列在這裡的聯盟依圖片所在資料夾決定。
 MINISTER_ALLIANCE_CHOICES = {}
+# 拒絕玩家（介面「部長」分頁填寫）：OCR 讀到這些名字就打叉，不管他在哪個聯盟、哪種審核模式。
+# 比對不分大小寫、忽略空白與符號，容許 OCR 讀錯少數字（相似度 MINISTER_PLAYER_MATCH_RATIO 以上）。
+# 只能靠 OCR 認，名字要有至少 MINISTER_PLAYER_MIN_LENGTH 個英文或數字（OCR 只讀英文）。
+MINISTER_BLOCKED_PLAYERS = ()
+MINISTER_PLAYER_MATCH_RATIO = 0.85
+MINISTER_PLAYER_MIN_LENGTH = 4
 # 聯盟代號先用 Windows 內建 OCR 讀文字比對名單（與畫面縮放無關），讀不出來或不在名單再用標籤圖。
 # 名單裡只有打字輸入、沒有標籤圖的聯盟，只能靠 OCR 認出來。
 MINISTER_OCR_ENABLED = True
@@ -1082,6 +1089,37 @@ def _ocr_alliance(lines, blocked_names, allowed_names):
     return (hits.pop() if len(hits) == 1 else None), (codes[0] if codes else None)
 
 
+def normalize_player(name):
+    """玩家名字轉成 OCR 比對用的形式：只留英文與數字、大寫，容易認錯的字統一（同 normalize_alliance）。"""
+    return re.sub(r'[^0-9A-Z]', '', normalize_alliance(name))
+
+
+def is_player_name(name):
+    """拒絕玩家的名字要有足夠的英數字元，太短容易誤判到別人。"""
+    return len(normalize_player(name)) >= MINISTER_PLAYER_MIN_LENGTH
+
+
+def _ocr_blocked_player(lines, players):
+    """OCR 讀到的那一列文字裡有拒絕玩家的名字就回傳 (名字, 相似度)，否則 None。
+
+    整列文字（含聯盟標籤、名字換行的第二行）正規化後，找與名字最像的一段；
+    名字長度前後各容許差 2 個字，讓 OCR 多讀、漏讀一兩個字也比得到。
+    """
+    text = normalize_player(' '.join(lines or []))
+    best = None
+    for name in players:
+        target = normalize_player(name)
+        if len(target) < MINISTER_PLAYER_MIN_LENGTH:
+            continue
+        score = 0.0
+        for width in range(max(1, len(target) - 2), len(target) + 3):
+            for start in range(max(1, len(text) - width + 1)):
+                score = max(score, difflib.SequenceMatcher(None, target, text[start:start + width]).ratio())
+        if score >= MINISTER_PLAYER_MATCH_RATIO and (best is None or score > best[1]):
+            best = (name, score)
+    return best
+
+
 def _name_line(frame, ax, ay):
     """打勾鈕 (ax, ay) 那一列的「[代號] 名字」那行，放大 3 倍給 OCR。
 
@@ -1128,12 +1166,16 @@ def _load_alliance_tags(kind):
 
 
 def _classify_applicant(frame, ax, ay, blocked, allowed):
-    """看打勾鈕 (ax, ay) 那一列的聯盟，回傳 ('blocked'|'allowed'|'unknown', 聯盟, 判斷依據說明)。
+    """看打勾鈕 (ax, ay) 那一列的聯盟，回傳 ('player'|'blocked'|'allowed'|'unknown', 名字或聯盟, 判斷依據說明)。
 
-    blocked／allowed 是 _load_alliance_list 的名單。先用 OCR 讀代號比對名單，
-    讀不出來或不在名單才用標籤圖比對（兩種任一認出名單內的聯盟就算）。
+    blocked／allowed 是 _load_alliance_list 的名單。OCR 先看是不是拒絕玩家（'player'，
+    不管聯盟一律拒絕），再讀代號比對名單，讀不出來或不在名單才用標籤圖比對
+    （兩種任一認出名單內的聯盟就算）。
     """
     lines = _OCR.read(_name_line(frame, ax, ay)) if MINISTER_OCR_ENABLED else None
+    player = _ocr_blocked_player(lines, MINISTER_BLOCKED_PLAYERS)
+    if player is not None:
+        return 'player', player[0], f"OCR 讀到「{' '.join(lines)}」，相似度 {player[1]:.2f}"
     found, code = _ocr_alliance(lines, blocked['names'], allowed['names'])
     if found is not None:
         return found[0], found[1], f"OCR 讀到 [{code}]"
@@ -1211,6 +1253,8 @@ def _review_applications(sct, approve_t, reject_t, confirm_t, blocked, allowed, 
         frame, (ax, ay), (kind, alliance, detail) = row
         if reject_all:
             decision, reason = 'reject', '應徵副總統（一律拒絕）'
+        elif kind == 'player':
+            decision, reason = 'reject', f"是拒絕玩家 {alliance}（{detail}）"
         elif kind == 'blocked':
             decision, reason = 'reject', f"屬於拒絕聯盟 {alliance}（{detail}）"
         elif kind == 'allowed':
@@ -1527,6 +1571,10 @@ def solve_screen_detection():
         if MINISTER_REVIEW_MODE != 'blacklist':
             lists.append('放行聯盟：' + '、'.join(minister_allowed['names']))
         lists.append('聯盟辨識：Windows OCR，讀不出來再用標籤圖' if MINISTER_OCR_ENABLED else '聯盟辨識：標籤圖')
+        if MINISTER_BLOCKED_PLAYERS:
+            lists.append('拒絕玩家：' + '、'.join(MINISTER_BLOCKED_PLAYERS))
+            if not MINISTER_OCR_ENABLED:
+                print("【警告】OCR 已關閉，認不出拒絕玩家的名字，他們會照聯盟名單處理")
         print(f"--- 審核部長序列功能已啟用（{mode_name}模式，頭像出現驚嘆號時執行，"
               f"冷卻 {MINISTER_REVIEW_COOLDOWN / 60:.0f} 分鐘；{'；'.join(lists)}）---")
     else:

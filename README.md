@@ -232,6 +232,15 @@ python DailyWork.py --console
 
 名字太長時，遊戲會把整行「[標籤] 名字」縮小塞進欄位（實測 `[ZMbY] Faisal Al shammari` 縮成約 0.9 倍），名字短時標籤則是原尺寸，可能比裁圖時大（實測 `[ZMbY] Nooouf11` 是模板的 1.11 倍）。所以聯盟標籤圖用 `MINISTER_TAG_SCALES`（0.7～1.25 倍）比對。搜尋範圍只看標籤那一塊，以打勾鈕位置為基準，視窗偏移時會跟著移動。
 
+#### 拒絕玩家（指定的人不分聯盟都打叉）
+
+介面「部長」分頁的「拒絕玩家」欄位填玩家名字，多個用逗號（全形、半形都可）或頓號分隔，例如 `Mr KuMqUaT pAnTs`。審核時 OCR 讀到這些名字就打叉，**比聯盟判斷優先**：就算他的聯盟在白名單、或換到別的聯盟，在任何審核模式都一樣拒絕。
+
+- 比對不分大小寫，忽略空白與符號，容易認錯的字比照聯盟代號視為同一個；整列文字裡有一段和名字相似度達 `MINISTER_PLAYER_MATCH_RATIO`（0.85）就算，所以 OCR 讀錯一兩個字、名字太長換行也認得出來。
+- 只能靠 OCR 認，OCR 只讀英文：名字至少要有 `MINISTER_PLAYER_MIN_LENGTH`（4）個英文或數字，太短或中文名字會在按「執行」時擋下。OCR 不能用時這些人會照聯盟名單處理，啟動紀錄會警告。
+- 紀錄會寫出依據，例如「是拒絕玩家 Mr KuMqUaT pAnTs（OCR 讀到「[FZO] Mr KuMqUaT pAnTs」，相似度 1.00）」。
+- 按「儲存為預設」會記住名單；對應 `DailyWork.py` 的 `MINISTER_BLOCKED_PLAYERS`，按「執行」時套用。
+
 目前模式需要的名單一個聯盟都沒有時，介面會擋下「執行」並提示；略過介面直接執行引擎時，序列會自動停用，避免把所有人都打勾或打叉。
 
 每一次點擊都要等目標連續兩次截圖位置不變（彈窗放大、列表滑動動畫已結束）才點，且兩次點擊至少間隔 `MINISTER_CLICK_INTERVAL` 秒。任何步驟在 `MINISTER_STEP_TIMEOUT` 秒內偵測不到需要的圖片，會依目前開到第幾層按對應次數的 `ESC` 退回主畫面。打叉只會點「同一列有打勾」的那顆，避免誤點內政部長頁自動上任列表的移除鍵。
@@ -280,5 +289,6 @@ python click_recorder.py --delay 3
 - `DONATE_AFTER_HOLD_DELAY` / `DONATE_ESC_COUNT` / `DONATE_ESC_INTERVAL`：放開捐獻後的等待、結束時按 ESC 的次數與間隔
 - `MINISTER_REVIEW_MODE`：審核模式 `blacklist` / `whitelist` / `both`（介面「部長」分頁的「審核模式」）
 - `MINISTER_OCR_ENABLED` / `MINISTER_OCR_START_TIMEOUT` / `MINISTER_OCR_TIMEOUT`：是否用 Windows OCR 辨識聯盟代號、OCR 程序啟動與每張圖的逾時秒數
+- `MINISTER_BLOCKED_PLAYERS` / `MINISTER_PLAYER_MATCH_RATIO` / `MINISTER_PLAYER_MIN_LENGTH`：不分聯盟都拒絕的玩家名字、名字相似度門檻與最少英數字元數
 - `MINISTER_TAG_CONFIRM_COUNT` / `MINISTER_TAG_CONFIRM_INTERVAL` / `MINISTER_TAG_CONFIRM_MAX_SAMPLES`：判斷聯盟要連續一致的次數、間隔與最多取樣次數
 - `MINISTER_REVIEW_COOLDOWN` / `MINISTER_STEP_TIMEOUT` / `MINISTER_DECISION_DELAY` / `MINISTER_ESC_INTERVAL` / `MINISTER_CLICK_INTERVAL`：審核部長冷卻、步驟逾時、打勾／打叉後等待、ESC 間隔與點擊最短間隔（預設 0.5 秒）

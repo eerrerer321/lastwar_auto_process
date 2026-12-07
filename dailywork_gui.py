@@ -4,6 +4,7 @@ import json
 import math
 import os
 import queue
+import re
 import sys
 import threading
 import tkinter as tk
@@ -199,6 +200,12 @@ def _is_roi(value):
     return (isinstance(value, dict) and set(value) == set(keys)
             and all(isinstance(value[k], int) and not isinstance(value[k], bool) for k in keys)
             and value['width'] > 0 and value['height'] > 0)
+
+
+def parse_players(text):
+    """「拒絕玩家」欄位：逗號（全形、半形）或頓號分隔，去掉前後空白與重複。"""
+    names = [name.strip() for name in re.split(r'[,，、]', text)]
+    return list(dict.fromkeys(name for name in names if name))
 
 
 def _split_label(label):
@@ -518,6 +525,10 @@ class DailyWorkWindow:
             self.messages.put_nowait(f'{error}\n')
         self.alliance_choices = {name: kind for name, kind in _section(saved, 'minister_alliances').items()
                                  if kind in ('blocked', 'allowed', 'none')}
+        players = saved.get('minister_blocked_players')
+        if not (isinstance(players, list) and all(isinstance(name, str) for name in players)):
+            players = list(self.engine.MINISTER_BLOCKED_PLAYERS)
+        self.blocked_players = tk.StringVar(root, value='，'.join(players))
         roi_names = dict(ROI_IMAGES)
         self.rois = {name: roi for name, roi in _section(saved, 'image_rois').items()
                      if name in roi_names and (roi is None or _is_roi(roi))}
@@ -771,6 +782,7 @@ class DailyWorkWindow:
                                                             saved_minister_mode, self.engine.MINISTER_REVIEW_MODE)
                 cells.append(cell)
                 cells += [self.add_alliance_picker(page, kind, label) for kind, label, _modes in ALLIANCE_LISTS]
+                cells.append(self.add_players_entry(page))
                 self.refresh_alliances()
                 # 點選單以外的地方或按 Esc 就收起來
                 self.root.bind('<Button-1>', self.click_outside_alliances, add='+')
@@ -833,6 +845,14 @@ class DailyWorkWindow:
             widget.pack(side='left', fill='x', expand=True)
             self.inputs.append(widget)
         return cell, variable
+
+    def add_players_entry(self, page):
+        """拒絕玩家：不管在哪個聯盟都打叉（只靠 OCR 認名字）。"""
+        cell = self.field_cell(page, '拒絕玩家（不分聯盟都打叉，逗號分隔）')
+        widget = ttk.Entry(cell, textvariable=self.blocked_players, style='Field.TEntry', font=_font(20), width=6)
+        widget.pack(fill='x')
+        self.inputs.append(widget)
+        return cell
 
     # -------------------------------------------------------- 聯盟名單 --
     def add_alliance_picker(self, page, kind, label):
@@ -995,6 +1015,7 @@ class DailyWorkWindow:
             'click_mode': self.selected_click_mode(),
             'minister_mode': self.selected_minister_mode(),
             'minister_alliances': self.alliances,
+            'minister_blocked_players': parse_players(self.blocked_players.get()),
             'image_rois': self.rois,
         }
         try:
@@ -1016,6 +1037,11 @@ class DailyWorkWindow:
                 for kind, label, modes in ALLIANCE_LISTS:
                     if self.selected_minister_mode() in modes and not self.alliances_in(kind):
                         raise ValueError(f'審核部長：目前的審核模式需要{label}，請至少勾選一個{label}聯盟。')
+            players = parse_players(self.blocked_players.get())
+            for name in players:
+                if not self.engine.is_player_name(name):
+                    raise ValueError(f'拒絕玩家「{name}」太短或不是英文名字：至少要有 '
+                                     f'{self.engine.MINISTER_PLAYER_MIN_LENGTH} 個英文或數字（OCR 只讀英文）。')
             settings = parse_settings(self.current_values())
         except ValueError as error:
             messagebox.showerror('參數有誤', str(error), parent=self.root)
@@ -1030,6 +1056,7 @@ class DailyWorkWindow:
         self.engine.CLICK_MODE = self.selected_click_mode()
         self.engine.MINISTER_REVIEW_MODE = self.selected_minister_mode()
         self.engine.MINISTER_ALLIANCE_CHOICES = dict(self.alliances)
+        self.engine.MINISTER_BLOCKED_PLAYERS = tuple(players)
         self.engine.CUSTOM_IMAGE_ROIS = {getattr(self.engine, name): roi for name, roi in self.rois.items()}
         self.engine.TARGET_IMAGES = [
             getattr(self.engine, image) for flag, image in (

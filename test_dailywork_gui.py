@@ -111,6 +111,32 @@ class AllianceOcrTests(unittest.TestCase):
         with patch.object(engine._OCR, 'read', return_value=None):  # OCR 不能用時改看標籤圖
             self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2], ('unknown', None))
 
+    def test_blocked_player_is_found_by_name_with_ocr_mistakes(self):
+        players = ['Mr KuMqUaT pAnTs']
+        for lines in (['[FZOI Mr KuMqUaT pAnTs'],          # 手機截圖實測的 OCR 結果是 [FZ01Mr KuMqUaT pAnTs
+                      ['[FZ01Mr KuMqUaT pAnTs'],
+                      ['[FZO] mr kumquat pants'],          # 大小寫不分
+                      ['[FZO] Mr KuMgUaT pAnTs'],          # 讀錯一個字
+                      ['[FZO] Mr KuMqUaT', 'pAnTs'],       # 名字太長換行
+                      ['[ABCD] Mr KuMqUaT pAnTs']):        # 換了聯盟也一樣
+            with self.subTest(lines=lines):
+                self.assertEqual(engine._ocr_blocked_player(lines, players)[0], 'Mr KuMqUaT pAnTs')
+        for lines in (['[FZO] Mr Kumquat'], ['[FZO] Mr Pants'], ['[FZO] KuMqUaT'], ['[Yan8] Someone Else'], [], None):
+            with self.subTest(lines=lines):
+                self.assertIsNone(engine._ocr_blocked_player(lines, players))
+        self.assertIsNone(engine._ocr_blocked_player(['[FZO] abc'], ['abc']))  # 太短的名字不採用
+        self.assertFalse(engine.is_player_name('陳小明'))  # OCR 只讀英文
+
+    def test_blocked_player_is_rejected_even_in_allowed_alliance(self):
+        frame = engine.np.zeros((1080, 1920, 3), engine.np.uint8)
+        blocked = {'names': [], 'templates': []}
+        allowed = {'names': ['FZO'], 'templates': []}
+        with patch.object(engine._OCR, 'read', return_value=['[FZO1 Mr KuMqUaT pAnTs']):
+            self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2], ('allowed', 'FZO'))
+            with patch.object(engine, 'MINISTER_BLOCKED_PLAYERS', ('Mr KuMqUaT pAnTs',)):
+                self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2],
+                                 ('player', 'Mr KuMqUaT pAnTs'))
+
 
 class WindowTests(unittest.TestCase):
     def setUp(self):
@@ -355,6 +381,21 @@ class WindowTests(unittest.TestCase):
         with patch.object(engine, 'list_alliance_tags', return_value=tags):
             self.window.refresh_alliances()
         self.assertIn('NEWA', self.window.alliances_in('allowed'))
+
+    def test_blocked_players_are_saved_and_applied(self):
+        self.window.blocked_players.set(' Mr KuMqUaT pAnTs ，Bad Guy99,Mr KuMqUaT pAnTs、 ')
+        self.window.save()
+        self.reopen()
+        self.assertEqual(self.window.blocked_players.get(), 'Mr KuMqUaT pAnTs，Bad Guy99')
+        with patch.object(engine, 'solve_screen_detection'):
+            self.window.start()
+            self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(engine.MINISTER_BLOCKED_PLAYERS, ('Mr KuMqUaT pAnTs', 'Bad Guy99'))
+        self.window.blocked_players.set('Mr KuMqUaT pAnTs，ab')  # 太短：擋下不執行
+        with patch('dailywork_gui.messagebox.showerror') as error:
+            self.window.start()
+        error.assert_called_once()
+        self.assertIsNone(self.window.worker)
 
     def test_empty_list_needed_by_mode_blocks_start(self):
         self.window.features['ENABLE_MINISTER_REVIEW_SEQUENCE'].set(True)
