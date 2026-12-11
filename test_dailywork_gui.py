@@ -111,6 +111,27 @@ class AllianceOcrTests(unittest.TestCase):
         with patch.object(engine._OCR, 'read', return_value=None):  # OCR 不能用時改看標籤圖
             self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2], ('unknown', None))
 
+    def test_other_zoom_levels_are_tried_when_ocr_drops_the_tag(self):
+        # 實測「[FZO] S mid」放大 3 倍時整個標籤被漏掉，只讀到「S mid」，2 倍、4 倍讀得到
+        frame = engine.np.zeros((1080, 1920, 3), engine.np.uint8)
+        blocked = {'names': [], 'templates': []}
+        allowed = {'names': ['FZO'], 'templates': []}
+        first = engine._name_line(frame, 1013, 259).shape
+
+        def read(image):
+            return ['S mid'] if image.shape == first else ['[FZOI S mid']
+
+        with patch.object(engine._OCR, 'read', side_effect=read):
+            self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2], ('allowed', 'FZO'))
+
+        def read_name(image):  # 第一種倍率漏掉名字、別的倍率才讀到：拒絕玩家仍要擋下
+            return ['[FZOI'] if image.shape == first else ['[FZOI Mr KuMqUaT pAnTs']
+
+        with patch.object(engine._OCR, 'read', side_effect=read_name), \
+                patch.object(engine, 'MINISTER_BLOCKED_PLAYERS', ('Mr KuMqUaT pAnTs',)):
+            self.assertEqual(engine._classify_applicant(frame, 1013, 259, blocked, allowed)[:2],
+                             ('player', 'Mr KuMqUaT pAnTs'))
+
     def test_blocked_player_is_found_by_name_with_ocr_mistakes(self):
         players = ['Mr KuMqUaT pAnTs']
         for lines in (['[FZOI Mr KuMqUaT pAnTs'],          # 手機截圖實測的 OCR 結果是 [FZ01Mr KuMqUaT pAnTs

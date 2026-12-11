@@ -221,6 +221,9 @@ MINISTER_PLAYER_MIN_LENGTH = 4
 MINISTER_OCR_ENABLED = True
 MINISTER_OCR_START_TIMEOUT = 15.0   # 第一次啟動 OCR 程序最多等幾秒
 MINISTER_OCR_TIMEOUT = 3.0          # 每張圖最多等幾秒；逾時就本次執行停用 OCR
+# 每一列名字放大成這幾種倍率各讀一次：Windows OCR 偶爾在某個倍率整個漏掉標籤
+# （實測「[FZO] S mid」放大 3 倍只讀到「S mid」，2 倍、4 倍正常）。排前面的結果優先。
+MINISTER_OCR_SCALES = (3, 2, 4)
 # 審核模式（介面「部長」分頁可選）：
 #   'blacklist' 黑名單：拒絕聯盟打叉，其餘一律打勾
 #   'whitelist' 白名單：放行聯盟打勾，其餘一律打叉
@@ -1120,14 +1123,14 @@ def _ocr_blocked_player(lines, players):
     return best
 
 
-def _name_line(frame, ax, ay):
-    """打勾鈕 (ax, ay) 那一列的「[代號] 名字」那行，放大 3 倍給 OCR。
+def _name_line(frame, ax, ay, scale=MINISTER_OCR_SCALES[0]):
+    """打勾鈕 (ax, ay) 那一列的「[代號] 名字」那行，放大 scale 倍給 OCR。
 
     標籤左緣約在打勾鈕左側 266px（名字太長整行縮小時更靠左），左邊多留到 305px 以容許縮放；
     讀到頭像框也沒關係，解析時只看「[」之後。
     """
     line = frame[max(0, ay - 36):ay + 7, max(0, ax - 305):max(0, ax - 40)]
-    line = cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+    line = cv2.resize(line, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     return cv2.copyMakeBorder(line, 30, 30, 30, 30, cv2.BORDER_REPLICATE)
 
 
@@ -1172,13 +1175,22 @@ def _classify_applicant(frame, ax, ay, blocked, allowed):
     不管聯盟一律拒絕），再讀代號比對名單，讀不出來或不在名單才用標籤圖比對
     （兩種任一認出名單內的聯盟就算）。
     """
-    lines = _OCR.read(_name_line(frame, ax, ay)) if MINISTER_OCR_ENABLED else None
-    player = _ocr_blocked_player(lines, MINISTER_BLOCKED_PLAYERS)
-    if player is not None:
-        return 'player', player[0], f"OCR 讀到「{' '.join(lines)}」，相似度 {player[1]:.2f}"
-    found, code = _ocr_alliance(lines, blocked['names'], allowed['names'])
-    if found is not None:
-        return found[0], found[1], f"OCR 讀到 [{code}]"
+    reads = []  # 各倍率的 OCR 結果；OCR 不能用就是空的
+    for scale in MINISTER_OCR_SCALES if MINISTER_OCR_ENABLED else ():
+        lines = _OCR.read(_name_line(frame, ax, ay, scale))
+        if lines is None:
+            break
+        reads.append(lines)
+    for lines in reads:
+        player = _ocr_blocked_player(lines, MINISTER_BLOCKED_PLAYERS)
+        if player is not None:
+            return 'player', player[0], f"OCR 讀到「{' '.join(lines)}」，相似度 {player[1]:.2f}"
+    code = None  # 沒有一個在名單時，紀錄裡顯示第一個讀到的代號
+    for lines in reads:
+        found, read_code = _ocr_alliance(lines, blocked['names'], allowed['names'])
+        if found is not None:
+            return found[0], found[1], f"OCR 讀到 [{read_code}]"
+        code = code or read_code
     # 只看標籤那一塊：標籤靠左對齊，左緣固定在打勾鈕左側約 266px，正常寬約 71px
     # （名字太長整行縮小時更窄），上下在打勾鈕中心上方約 4～21px。
     # 以打勾鈕為基準，視窗整個偏移時會一起移動；前後再多留約 15～25px 誤差。
@@ -1188,7 +1200,7 @@ def _classify_applicant(frame, ax, ay, blocked, allowed):
             value, _, _ = _match(tag_band, t)
             if value >= THRESHOLD:
                 return kind, Path(t['name']).stem, f"標籤圖匹配度 {value:.2f}"
-    if lines is None:
+    if not reads:
         return 'unknown', None, '標籤圖也比對不到'
     return 'unknown', None, f"OCR 讀到 [{code}]" if code else 'OCR 讀不出聯盟代號'
 
