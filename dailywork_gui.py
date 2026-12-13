@@ -65,6 +65,7 @@ PARAMETERS = {
     '捐獻': (
         ('DONATE_INTERVAL', '捐獻間隔（秒；7200＝2 小時）', float, 0.01, None),
         ('DONATE_STEP_TIMEOUT', '捐獻步驟逾時（秒）', float, 0.01, None),
+        ('DONATE_CLICK_INTERVAL', '捐獻點擊間隔（秒）', float, 0, None),
         ('DONATE_HOLD_SECONDS', '捐獻長按時間（秒）', float, 0.01, None),
         ('DONATE_AFTER_HOLD_DELAY', '捐獻放開後等待（秒）', float, 0, None),
         ('DONATE_ESC_COUNT', '捐獻結束 ESC 次數', int, 1, None),
@@ -95,16 +96,74 @@ CLICK_MODES = (('center', '圖片中心'), ('fixed', '固定座標'))
 # 主迴圈跟著變慢（實測 3 種約 0.8 秒／輪、11 種約 1.9 秒、21 種約 4.1 秒），所以限制範圍。
 SCALE_STEP = 0.01
 SCALE_MAX_SPAN = 0.4
-# 「範圍」分頁可框選搜尋範圍的圖：主迴圈每輪都會比對，縮小範圍最能加速。（引擎變數名, 顯示名稱）
-ROI_IMAGES = (
-    ('HELP_IMAGE', '幫助盟友'),
-    ('HEAL_START_IMAGE', '分批治療'),
-    ('TAKEMYHEAL_IMAGE', '領取治療 一般'),
-    ('TAKEMYHEAL8LV_IMAGE', '領取治療 8 級'),
-    ('EXIT_GAME_IMAGE', '退出遊戲'),
-    ('RALLY_NOTIFY_IMAGE', '集結提醒'),
-    ('BASE_IMAGE', '基地'),
+# 「範圍」分頁可框選搜尋範圍的圖，沒限制範圍就要搜整個畫面、很慢。
+# 用下拉選單切換：(選項名稱, ((引擎變數名, 顯示名稱), ...), 說明文字或 None)
+# 一組最多 6 張，超過會把整個視窗撐高。「打叉」不在清單：它只在打勾那一列裡找，設範圍反而會壞。
+_ROI_NOTE = 'ⓘ  先在遊戲裡操作到該圖示出現的畫面，再點欄位框選。'
+ROI_GROUPS = (
+    ('一般偵測', (
+        ('HELP_IMAGE', '幫助盟友'),
+        ('TAKEMYHEAL_IMAGE', '領取治療 一般'),
+        ('TAKEMYHEAL8LV_IMAGE', '領取治療 8 級'),
+        ('EXIT_GAME_IMAGE', '退出遊戲'),
+        ('BASE_IMAGE', '基地'),
+    ), None),
+    ('集結序列', (
+        ('RALLY_NOTIFY_IMAGE', '入口：集結提醒'),
+        ('RALLY_JOIN_IMAGE', '加入集結'),
+        ('RALLY_CONFIRM_IMAGE', '出征確定'),
+        ('RALLY_BACK_IMAGE', '返回'),
+    ), _ROI_NOTE + '\n     「出征確定」狩獵、採集也共用，範圍要涵蓋三者。'),
+    ('治療序列', (
+        ('HEAL_START_IMAGE', '入口：分批治療'),
+        ('HEAL_CONFIRM_IMAGE', '確認治療'),
+        ('HEAL_LOOKFORHELP_IMAGE', '尋求幫助'),
+    ), _ROI_NOTE),
+    ('採集序列 1', (
+        ('GATHER_QUEUE_IMAGE', '入口：出征隊列'),
+        ('GATHER_FIND_IMAGE', '尋找'),
+        ('GATHER_SELECT_GATHER_IMAGE', '選擇採集'),
+        ('GATHER_GOLD_MINE_IMAGE', '灰色金礦'),
+        ('GATHER_MINUS_IMAGE', '減號'),
+        ('GATHER_PLUS_IMAGE', '加號'),
+    ), _ROI_NOTE),
+    ('採集序列 2', (
+        ('GATHER_SEARCH_IMAGE', '搜索'),
+        ('GATHER_PICKAXE_IMAGE', '十字鎬'),
+        ('GATHER_SQUAD3_IMAGE', '閒置三隊'),
+        ('GATHER_SQUAD2_IMAGE', '閒置二隊'),
+    ), _ROI_NOTE + '\n     閒置隊伍狩獵也共用；「出征確定」在集結序列。'),
+    ('狩獵序列 1', (
+        ('HUNT_STAMINA_IMAGE', '入口：體力 108'),
+        ('HUNT_WORLD_IMAGE', '世界'),
+        ('HUNT_ZOOMED_ZOMBIE_IMAGE', '金幣殭屍'),
+        ('HUNT_WORLD_BASE_IMAGE', '世界視角基地'),
+    ), _ROI_NOTE + '\n     金幣殭屍位置不固定，要框大或維持全畫面。'),
+    ('狩獵序列 2', (
+        ('HUNT_SPECIAL_EVENT_IMAGE', '特殊事件'),
+        ('HUNT_DAILY_TASK_IMAGE', '每日任務'),
+        ('HUNT_ATTACK_IMAGE', '攻擊按鈕'),
+    ), _ROI_NOTE + '\n     閒置隊伍在採集序列 2、「出征確定」在集結序列。'),
+    ('捐獻序列', (
+        ('DONATE_ALLIANCE_IMAGE', '入口：同盟'),
+        ('DONATE_ALLIANCE_TECH_IMAGE', '同盟科技'),
+        ('DONATE_RECOMMEND_TECH_IMAGE', '推薦科技'),
+        ('DONATE_BUTTON_IMAGE', '捐獻'),
+        ('DONATE_BUTTON_500_IMAGE', '捐獻 500'),
+    ), _ROI_NOTE),
+    ('部長審核 1', (
+        ('MINISTER_AVATAR_BADGE_IMAGE', '入口：頭像驚嘆號'),
+        ('MINISTER_AVATAR_IMAGE', '頭像'),
+        ('MINISTER_SERVER_IMAGE', '伺服器 1194'),
+        ('MINISTER_BADGE_IMAGE', '部長驚嘆號'),
+    ), _ROI_NOTE + '\n     頭像兩項只框左上角，框太大會在其他頁面誤判。'),
+    ('部長審核 2', (
+        ('MINISTER_LIST_IMAGE', '申請列表鈕'),
+        ('MINISTER_APPROVE_IMAGE', '打勾'),
+        ('MINISTER_CONFIRM_IMAGE', '拒絕的確定'),
+    ), _ROI_NOTE + '\n     打勾只框第一位申請者那一列。打叉不用設定。'),
 )
+ROI_IMAGES = tuple(image for _title, images, _note in ROI_GROUPS for image in images)
 ROI_TEXT_WIDTH = 17        # 範圍欄位文字寬度（以數字 0 的寬度計）
 ROI_CAPTURE_DELAY_MS = 400  # 藏起中控台後等多久再截圖，讓遊戲畫面露出來
 ROI_PREVIEW_HEIGHT = 72     # 框選畫面上「要框的圖」放大到約這個高度（像素）
@@ -506,6 +565,7 @@ class DailyWorkWindow:
         self.alliance_panel = None
         self.alliance_buttons = {}
         self.roi_buttons = {}
+        self.roi_pages = {}
         self.roi_selector = None
         root.title('LastWar 日常自動化')
         root.geometry('1000x760')
@@ -597,14 +657,53 @@ class DailyWorkWindow:
         self.update_feature_count()
 
     # -------------------------------------------------------- 搜尋範圍 --
+    def build_roi_page(self, page):
+        """「範圍」分頁：圖片多，用下拉選單挑偵測或序列，一次只顯示那一組。"""
+        self.roi_group = tk.StringVar(self.root, value=ROI_GROUPS[0][0])
+        self.roi_group_button = ttk.Button(page, style='Pick.TButton', command=self.open_roi_menu)
+        self.roi_group_button.grid(row=0, column=0, columnspan=2, sticky='ew', pady=(0, 8))
+        self.roi_menu = tk.Menu(self.root, tearoff=False, bd=0, font=_font(19), bg=C['field'], fg=C['soft'],
+                                activebackground=C['accent'], activeforeground=C['on_accent'],
+                                selectcolor=C['accent'])
+        stack = ttk.Frame(page, style='Surface.TFrame')
+        stack.grid(row=1, column=0, columnspan=2, sticky='nsew')
+        stack.columnconfigure(0, weight=1)
+        for title, images, note in ROI_GROUPS:
+            self.roi_menu.add_radiobutton(label=title, value=title, variable=self.roi_group,
+                                          command=self.show_roi_group)
+            group = ttk.Frame(stack, style='Surface.TFrame')
+            group.grid(row=0, column=0, sticky='nsew')
+            group.columnconfigure((0, 1), weight=1, uniform='field')
+            self.roi_pages[title] = group
+            for index, (name, label) in enumerate(images):
+                self.add_roi_picker(group, name, label).grid(
+                    row=index // 2, column=index % 2, sticky='ew', pady=(0, 8),
+                    padx=(0, 8) if index % 2 == 0 else (8, 0))
+            if note:
+                frame = ttk.Frame(group, style='NoteBox.TFrame', padding=(12, 7))
+                frame.grid(row=(len(images) + 1) // 2, column=0, columnspan=2, sticky='ew', pady=(0, 8))
+                ttk.Label(frame, text=note, style='Note.TLabel').pack(anchor='w')
+        self.show_roi_group()
+
+    def open_roi_menu(self):
+        button = self.roi_group_button
+        self.roi_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def show_roi_group(self):
+        title = self.roi_group.get()
+        self.roi_group_button.configure(text=f'▾  {title}')
+        self.roi_pages[title].tkraise()
+
     def add_roi_picker(self, page, name, label):
         cell = self.field_cell(page, f'{label}（點欄位框選）')
         row = ttk.Frame(cell, style='Surface.TFrame')
         row.pack(fill='x')
         button = ttk.Button(row, style='Pick.TButton', width=ROI_TEXT_WIDTH, command=lambda: self.pick_roi(name))
         button.pack(side='left', fill='x', expand=True)
-        # 清除＝改回搜尋整個畫面（連程式內建的範圍也取消）
-        whole = ttk.Button(row, text='清除', style='Ghost.TButton', width=4, command=lambda: self.set_roi(name, None))
+        # 拿掉框過的範圍：有程式內建範圍的回到內建（按鈕顯示「預設」），沒有的回到全畫面（「清除」）
+        builtin = getattr(self.engine, name) in self.engine.IMAGE_ROIS
+        whole = ttk.Button(row, text='預設' if builtin else '清除', style='Ghost.TButton', width=4,
+                           command=lambda: self.reset_roi(name))
         whole.pack(side='left', padx=(6, 0))
         self.roi_buttons[name] = button
         self.inputs += [button, whole]
@@ -618,6 +717,10 @@ class DailyWorkWindow:
 
     def set_roi(self, name, roi):
         self.rois[name] = roi
+        self.refresh_rois()
+
+    def reset_roi(self, name):
+        self.rois.pop(name, None)
         self.refresh_rois()
 
     def refresh_rois(self):
@@ -734,6 +837,12 @@ class DailyWorkWindow:
                 canvas.itemconfigure(message, fill='#FF8A80',
                                      text=f'範圍太小：至少要 {min_w}×{min_h}（圖示本身的大小），請重新拖曳\nEsc 或右鍵取消')
                 return
+            # 打勾的範圍代表「第一列申請者」，包到第二列會看錯人、按錯鈕
+            if name == 'MINISTER_APPROVE_IMAGE' and lower - upper > self.engine.MINISTER_ROW_PITCH:
+                canvas.itemconfigure(message, fill='#FF8A80',
+                                     text=f'範圍太高：只框第一位申請者的打勾鈕，高度不超過 '
+                                          f'{self.engine.MINISTER_ROW_PITCH}，請重新拖曳\nEsc 或右鍵取消')
+                return
             self.set_roi(name, {'top': region['top'] + upper, 'left': region['left'] + left,
                                 'width': right - left, 'height': lower - upper})
             close()
@@ -788,7 +897,7 @@ class DailyWorkWindow:
                 self.root.bind('<Button-1>', self.click_outside_alliances, add='+')
                 self.root.bind('<Escape>', lambda _event: self.close_alliances(), add='+')
             if title == '範圍':
-                cells += [self.add_roi_picker(page, name, label) for name, label in ROI_IMAGES]
+                self.build_roi_page(page)
                 self.refresh_rois()
             for index, cell in enumerate(cells):
                 cell.grid(row=index // 2, column=index % 2, sticky='ew', pady=(0, 8),

@@ -186,6 +186,9 @@ DONATE_BUTTON_500_IMAGE = _icon_path('同盟捐獻序列', '捐獻500.png')
 DONATE_INTERVAL = 7200.0
 # 前三步驟（同盟／同盟科技／推薦科技）各自的偵測逾時
 DONATE_STEP_TIMEOUT = 2.0
+# 前三步驟每次點擊後等多久才找下一個目標（含推薦科技 → 按住捐獻之間）；
+# 點太快時畫面還沒切換完，容易沒按到
+DONATE_CLICK_INTERVAL = 0.5
 # 按住「捐獻」持續秒數
 DONATE_HOLD_SECONDS = 5.0
 # 放開「捐獻」後、開始按 ESC 前的等待
@@ -370,7 +373,8 @@ TEMPLATE_SCALE_OVERRIDES[MINISTER_CONFIRM_IMAGE] = tuple(round(0.95 + 0.01 * i, 
 # [ZMbY] Nooouf11 的標籤是模板的 1.11 倍，上限只到 1.05 時只有 0.79 而被白名單拒絕。
 # 0.7～1.25 時，真實列＋整行縮放 0.75～1.15 倍＋視窗偏移共 168 例全對：
 # 自己那列最低 0.84，誤認別的聯盟最高 0.72。
-MINISTER_TAG_SCALES = tuple(round(0.7 + 0.05 * i, 2) for i in range(12))
+# 下限放到 0.6：名字很長的申請者整行縮到約 0.66 倍（[BRO0] CORBUZERO DAGUSQUERO）。
+MINISTER_TAG_SCALES = tuple(round(0.6 + 0.05 * i, 2) for i in range(14))
 # ===========================================
 
 
@@ -845,15 +849,11 @@ def _run_donate_sequence(sct, alliance_t, tech_t, recommend_t, donate_ts):
 
     print("=== 進入同盟捐獻序列 ===")
 
-    if not _detect_and_click_within(sct, alliance_t, timeout=DONATE_STEP_TIMEOUT):
-        _abort(f"{DONATE_STEP_TIMEOUT:.0f} 秒內未偵測到 {alliance_t['name']}")
-        return
-    if not _detect_and_click_within(sct, tech_t, timeout=DONATE_STEP_TIMEOUT):
-        _abort(f"{DONATE_STEP_TIMEOUT:.0f} 秒內未偵測到 {tech_t['name']}")
-        return
-    if not _detect_and_click_within(sct, recommend_t, timeout=DONATE_STEP_TIMEOUT):
-        _abort(f"{DONATE_STEP_TIMEOUT:.0f} 秒內未偵測到 {recommend_t['name']}")
-        return
+    for step_t in (alliance_t, tech_t, recommend_t):
+        if not _detect_and_click_within(sct, step_t, timeout=DONATE_STEP_TIMEOUT,
+                                        after_click_delay=DONATE_CLICK_INTERVAL):
+            _abort(f"{DONATE_STEP_TIMEOUT:.0f} 秒內未偵測到 {step_t['name']}")
+            return
     if not donate_ts:
         _abort(f"{DONATE_STEP_TIMEOUT:.0f} 秒內未偵測到 {donate_names}（模板未載入）")
         return

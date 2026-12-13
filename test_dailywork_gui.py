@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import DailyWork as engine
-from dailywork_gui import DailyWorkWindow, PARAMETERS, parse_settings, scale_range
+from dailywork_gui import DailyWorkWindow, PARAMETERS, ROI_IMAGES, parse_settings, scale_range
 
 
 def default_values():
@@ -59,6 +59,16 @@ class SettingsTests(unittest.TestCase):
 class StopTests(unittest.TestCase):
     def tearDown(self):
         engine.STOP_EVENT.clear()
+
+    def test_donate_waits_between_clicks(self):
+        steps = [{'name': name} for name in ('同盟', '同盟科技', '推薦科技')]
+        with patch.object(engine, 'DONATE_CLICK_INTERVAL', 0.7), \
+                patch.object(engine, '_detect_and_click_within', return_value=True) as click, \
+                patch.object(engine, '_detect_and_hold_any_within', return_value=True), \
+                patch.object(engine, '_sleep'), patch.object(engine.pyautogui, 'press'):
+            engine._run_donate_sequence(None, *steps, [{'name': '捐獻'}])
+        self.assertEqual([c.args[1] for c in click.call_args_list], steps)
+        self.assertEqual([c.kwargs['after_click_delay'] for c in click.call_args_list], [0.7] * 3)
 
     def test_stop_releases_held_mouse(self):
         template = {'last_clicked': 0}
@@ -366,6 +376,50 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(engine._load_template(engine.BASE_IMAGE)['roi'])
         self.assertEqual(engine._load_template(engine.RALLY_NOTIFY_IMAGE)['roi'],
                          engine.IMAGE_ROIS[engine.RALLY_NOTIFY_IMAGE])  # 沒框過的維持內建
+
+    def test_sequence_step_images_can_be_framed(self):
+        # 引擎裡每張圖都要能在介面框（打叉只在打勾那一列裡找，設範圍反而會壞）
+        names = [name for name, _label in ROI_IMAGES]
+        images = {name for name in vars(engine) if name.endswith('_IMAGE')}
+        self.assertEqual(images - set(names), {'MINISTER_REJECT_IMAGE'})
+        self.assertEqual(len(names), len(set(names)))
+        names = set(names)
+        self.assertEqual(set(self.window.roi_buttons), names)
+        for index, title in enumerate(self.window.roi_pages):  # 下拉選單每一項都能切換
+            self.window.roi_menu.invoke(index)
+            self.root.update()
+            self.assertEqual(self.window.roi_group.get(), title)
+            self.assertIn(title, self.window.roi_group_button.cget('text'))
+        roi = {'top': 800, 'left': 700, 'width': 500, 'height': 200}
+        self.window.set_roi('RALLY_CONFIRM_IMAGE', roi)
+        self.window.save()
+        self.reopen()
+        with patch.object(engine, 'solve_screen_detection'):
+            self.window.start()
+            self.pump_until(lambda: self.window.worker is None)
+        self.assertEqual(engine._load_template(engine.RALLY_CONFIRM_IMAGE)['roi'], roi)
+
+    def test_default_button_restores_builtin_region(self):
+        builtin = engine.IMAGE_ROIS[engine.DONATE_ALLIANCE_IMAGE]
+        self.window.set_roi('DONATE_ALLIANCE_IMAGE', {'top': 1, 'left': 2, 'width': 300, 'height': 300})
+        self.window.reset_roi('DONATE_ALLIANCE_IMAGE')
+        self.assertEqual(self.window.current_roi('DONATE_ALLIANCE_IMAGE'), builtin)
+        self.window.set_roi('HEAL_CONFIRM_IMAGE', {'top': 1, 'left': 2, 'width': 300, 'height': 300})
+        self.window.reset_roi('HEAL_CONFIRM_IMAGE')
+        self.assertIsNone(self.window.current_roi('HEAL_CONFIRM_IMAGE'))
+
+    def test_approve_region_cannot_cover_two_rows(self):
+        frame = engine.np.zeros((1080, 1920, 3), engine.np.uint8)
+        region = {'left': -4000, 'top': 0, 'width': 1920, 'height': 1080}
+        self.root.withdraw()
+        selector = self.window.open_roi_selector('MINISTER_APPROVE_IMAGE', frame, region)
+        self.root.update()
+        canvas = selector.winfo_children()[0]
+        self.drag(canvas, (900, 300), (1100, 500))  # 高 200，包到第二列：擋下
+        self.assertNotIn('MINISTER_APPROVE_IMAGE', self.window.rois)
+        self.assertIsNotNone(self.window.roi_selector)
+        self.drag(canvas, (900, 300), (1100, 390))
+        self.assertEqual(self.window.rois['MINISTER_APPROVE_IMAGE']['height'], 90)
 
     def test_region_selector_shows_the_image_to_frame(self):
         frame = engine.np.zeros((1080, 1920, 3), engine.np.uint8)
